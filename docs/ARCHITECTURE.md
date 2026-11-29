@@ -20,7 +20,7 @@ flowchart TD
     WT["Git Worktree & Hidden-Ref Checkpoints (Built)"]
     POL["Policy Engine & Approvals (M2)"]
     RTR["3-Tier Router + Sys1 Pre-Hooks: harness route --sys1-router --acon (Built)"]
-    CTX["Context: Observation Masking + ACON Compressor + Blob Spilling (Built) / Repo Map (M3b)"]
+    CTX["Context: AST Repo Map + Observation Masking + ACON + Blob Spilling (Built)"]
     EXP["SFT Trajectory Exporter: harness export-sft (Built)"]
   end
 
@@ -37,7 +37,7 @@ flowchart TD
   end
 
   subgraph EXT["Shared Tools, Evals & Sandbox"]
-    MCP["Harness MCP Server: search, memory, subagents (M2)"]
+    MCP["Harness MCP Server: repo_map, search_code, cost_summary, compress_log (Built)"]
     SB["Sandbox: Worktree + macOS Seatbelt (Built) / Container (M5)"]
     EV["Harbor / Terminal-Bench Eval Wrapper (Built)"]
   end

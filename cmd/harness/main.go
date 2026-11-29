@@ -20,6 +20,8 @@ import (
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
 	"github.com/myharness/harness/internal/export"
+	"github.com/myharness/harness/internal/mcp"
+	"github.com/myharness/harness/internal/repomap"
 	"github.com/myharness/harness/internal/router"
 	"github.com/myharness/harness/internal/store"
 )
@@ -60,6 +62,10 @@ func main() {
 		err = cmdDiff(dbPath, sockPath, args)
 	case "export-sft":
 		err = cmdExportSFT(dbPath, args)
+	case "repomap":
+		err = cmdRepoMap(absWS, args)
+	case "mcp":
+		err = cmdMCP(absWS, dbPath)
 	case "cancel":
 		err = cmdCancel(sockPath, args)
 	case "reproject":
@@ -83,13 +89,15 @@ func usage() {
 	fmt.Println(`harness - cost-aware coding-agent harness CLI
 
 Usage:
-  harness run        --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
-  harness route      --prompt "..." [--local-model local/myharness-sys1] [--sys1-router] [--acon] [--cheap-model gpt-5-mini] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35]
+  harness run        --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--repomap] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
+  harness route      --prompt "..." [--local-model local/myharness-sys1] [--sys1-router] [--acon] [--repomap] [--cheap-model gpt-5-mini] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35]
   harness resume     <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
   harness status     [run_id]
   harness logs       <run_id> [--follow] [--verbose]
   harness cost       [--run <run_id>]
   harness diff       <runA> <runB>
+  harness repomap    [--max-chars 3200]
+  harness mcp        (run Harness MCP server over stdio)
   harness export-sft [--out path.jsonl] [--status completed] [--run <run_id>] [--mask]
   harness cancel     <run_id>
   harness reproject  <run_id>`)
@@ -125,6 +133,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	timeout := fs.Duration("timeout", 0, "wall-clock timeout (e.g. 10m)")
 	sandbox := fs.String("sandbox", "workspace-write", "permission profile: read-only | workspace-write | full")
 	noWorktree := fs.Bool("no-worktree", false, "run directly in workspace instead of an isolated git worktree")
+	useRepoMap := fs.Bool("repomap", false, "inject a compact workspace symbol map (~800 tokens) to avoid blind search turns")
 	detach := fs.Bool("detach", false, "return immediately when running against harnessd")
 	quiet := fs.Bool("quiet", false, "suppress live event stream and print only the final summary")
 	if err := fs.Parse(args); err != nil {
@@ -135,6 +144,12 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	}
 	if *prompt == "" {
 		return fmt.Errorf("--prompt is required")
+	}
+	finalPrompt := *prompt
+	if *useRepoMap {
+		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
+			finalPrompt = rm + "\n\nTask:\n" + finalPrompt
+		}
 	}
 
 	perm := adapter.PermEditWorkspace
@@ -157,7 +172,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	req := daemon.StartRunRequest{
 		Backend:     *backend,
 		Model:       *model,
-		Prompt:      *prompt,
+		Prompt:      finalPrompt,
 		Permissions: perm,
 		NoWorktree:  *noWorktree,
 		Env:         runEnv,
@@ -614,6 +629,7 @@ func cmdRoute(ws, dbPath string, args []string) error {
 	maxLocalSteps := fs.Int("max-local-steps", 12, "max System-1 steps before escalating")
 	useSys1Router := fs.Bool("sys1-router", false, "enable MyHarness-Sys1-1.7B-GRPO Task Router pre-hook")
 	useACON := fs.Bool("acon", false, "enable MyHarness-Sys1-1.7B-GRPO ACON Observation Compressor before cloud handoff")
+	useRepoMap := fs.Bool("repomap", false, "inject a compact workspace symbol map (~800 tokens)")
 	maxUSD := fs.Float64("max-usd", 0.35, "hard USD cap across the routed run")
 	maxTokens := fs.Int64("max-tokens", 0, "hard token cap")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-attempt wall-clock timeout")
@@ -653,7 +669,14 @@ func cmdRoute(ws, dbPath string, args []string) error {
 	fmt.Printf("%s  class=%s  system1=%s  cheap=%s  frontier=%s  sys1-router=%v  acon=%v  cap=$%.2f\n",
 		paint(c, ansiCyan, "⇄ route "), class, *localModel, *cheapModel, *escalateBackend, *useSys1Router, *useACON, *maxUSD)
 
-	res, err := router.Run(context.Background(), engine, *prompt, router.Config{
+	routePrompt := *prompt
+	if *useRepoMap {
+		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
+			routePrompt = rm + "\n\nTask:\n" + routePrompt
+		}
+	}
+
+	res, err := router.Run(context.Background(), engine, routePrompt, router.Config{
 		LocalBackend:    "native",
 		LocalModel:      *localModel,
 		LocalBaseURL:    *baseURL,
@@ -731,4 +754,31 @@ func cmdExportSFT(dbPath string, args []string) error {
 		fmt.Printf("Exported %d SFT trajectory(ies) to %s\n", n, *outPath)
 	}
 	return nil
+}
+
+func cmdRepoMap(ws string, args []string) error {
+	fs := flag.NewFlagSet("repomap", flag.ContinueOnError)
+	maxChars := fs.Int("max-chars", repomap.DefaultMaxChars, "character budget for the generated repo map")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	out, err := repomap.Generate(ws, *maxChars)
+	if err != nil {
+		return err
+	}
+	fmt.Println(out)
+	return nil
+}
+
+func cmdMCP(ws, dbPath string) error {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	srv := &mcp.Server{
+		Workspace: ws,
+		Store:     st,
+	}
+	return srv.ServeStdio(context.Background(), os.Stdin, os.Stdout)
 }
