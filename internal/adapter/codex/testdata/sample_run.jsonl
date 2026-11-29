@@ -1,0 +1,8 @@
+{"type":"thread.started","thread_id":"019a-codex-thread-001"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"reasoning","text":"Inspecting go.mod to check dependencies."}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"go test ./...","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"go test ./...","aggregated_output":"ok\tgithub.com/myharness/harness/internal/cost\t0.12s\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"file_change","status":"completed","changes":[{"path":"internal/cost/pricing.go","kind":"update"}]}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"All tests pass and pricing.go is updated."}}
+{"type":"turn.completed","usage":{"input_tokens":25000,"cached_input_tokens":20000,"output_tokens":1200,"reasoning_output_tokens":400}}

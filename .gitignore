@@ -1,0 +1,25 @@
+# Binaries
+/bin/
+/harness
+/harnessd
+*.exe
+*.out
+*.test
+
+# Harness runtime state (event DB, sockets, worktrees)
+.harness/
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
