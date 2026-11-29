@@ -328,3 +328,35 @@ func TestSys1PresetToolsMaskingAndConsecutiveFailEscalation(t *testing.T) {
 		t.Fatalf("expected [observation masked: N lines from view; preview: ...] after 2 turns")
 	}
 }
+
+func TestSearchLiteralFallbackAndViewEOF(t *testing.T) {
+	ws := t.TempDir()
+	src := "package cost\nfunc (b *BudgetEnforcer) Record() {}\n"
+	if err := os.WriteFile(filepath.Join(ws, "budget.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := &ToolExecutor{Workdir: ws, Permissions: adapter.PermReadOnly}
+
+	// Unescaped Go signature with `(` and `*` must match via literal fallback!
+	res := exec.execSearch("func (b *BudgetEnforcer) Record", "*.go")
+	if res.Status != "completed" || !strings.Contains(res.Output, "budget.go:2:") {
+		t.Fatalf("expected literal fallback match, got %+v", res)
+	}
+	// Full relative path as glob must also match (not just basename)!
+	if err := os.MkdirAll(filepath.Join(ws, "internal", "cost"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "internal", "cost", "budget.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resPath := exec.execSearch("BudgetEnforcer", "internal/cost/budget.go")
+	if !strings.Contains(resPath.Output, "internal/cost/budget.go:2:") {
+		t.Fatalf("expected relative path glob match, got %+v", resPath)
+	}
+
+	// view() on a small file must clearly indicate EOF.
+	vres := exec.execView("budget.go", 1, 100)
+	if !strings.Contains(vres.Output, "[EOF") {
+		t.Fatalf("expected EOF marker in view output, got:\n%s", vres.Output)
+	}
+}

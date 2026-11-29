@@ -250,6 +250,9 @@ func (t *ToolExecutor) execView(rel string, start, end int) ToolExecResult {
 	for i := start; i <= end; i++ {
 		fmt.Fprintf(&b, "%4d | %s\n", i, lines[i-1])
 	}
+	if end >= len(lines) {
+		b.WriteString("[EOF — end of file reached]\n")
+	}
 	return ToolExecResult{Output: b.String(), Status: "completed"}
 }
 
@@ -259,9 +262,29 @@ func (t *ToolExecutor) execSearch(pattern, glob string) ToolExecResult {
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return ToolExecResult{Output: fmt.Sprintf("error: invalid regex %q: %v", pattern, err), Status: "failed"}
+		// Small local models frequently pass unescaped code snippets (e.g. `func (b *Foo)`).
+		// Fall back to literal search rather than failing the turn.
+		re = regexp.MustCompile(regexp.QuoteMeta(pattern))
 	}
 
+	hits, truncated := t.scanWithRegex(re, glob)
+	// If a regex with metacharacters matched 0 lines, retry as a literal substring search.
+	if len(hits) == 0 && regexp.QuoteMeta(pattern) != pattern {
+		litRe := regexp.MustCompile(regexp.QuoteMeta(pattern))
+		hits, truncated = t.scanWithRegex(litRe, glob)
+	}
+
+	if len(hits) == 0 {
+		return ToolExecResult{Output: "no matches found", Status: "completed"}
+	}
+	out := strings.Join(hits, "\n")
+	if truncated {
+		out += fmt.Sprintf("\n... (capped at %d hits; narrow pattern or glob)", maxSearchHits)
+	}
+	return ToolExecResult{Output: out, Status: "completed"}
+}
+
+func (t *ToolExecutor) scanWithRegex(re *regexp.Regexp, glob string) ([]string, bool) {
 	var hits []string
 	truncated := false
 	_ = filepath.WalkDir(t.Workdir, func(path string, d fs.DirEntry, err error) error {
@@ -275,11 +298,9 @@ func (t *ToolExecutor) execSearch(pattern, glob string) ToolExecResult {
 			}
 			return nil
 		}
-		if glob != "" {
-			matched, _ := filepath.Match(glob, d.Name())
-			if !matched {
-				return nil
-			}
+		rel, _ := filepath.Rel(t.Workdir, path)
+		if glob != "" && !matchesGlob(glob, rel, d.Name()) {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil || info.Size() > 1<<20 {
@@ -291,7 +312,6 @@ func (t *ToolExecutor) execSearch(pattern, glob string) ToolExecResult {
 		}
 		defer f.Close()
 
-		rel, _ := filepath.Rel(t.Workdir, path)
 		sc := bufio.NewScanner(f)
 		lineNo := 0
 		for sc.Scan() {
@@ -310,15 +330,26 @@ func (t *ToolExecutor) execSearch(pattern, glob string) ToolExecResult {
 		}
 		return nil
 	})
+	return hits, truncated
+}
 
-	if len(hits) == 0 {
-		return ToolExecResult{Output: "no matches found", Status: "completed"}
+func matchesGlob(glob, relPath, baseName string) bool {
+	g := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(glob), "./"))
+	r := filepath.ToSlash(relPath)
+	if g == "" || g == r || g == baseName {
+		return true
 	}
-	out := strings.Join(hits, "\n")
-	if truncated {
-		out += fmt.Sprintf("\n... (capped at %d hits; narrow pattern or glob)", maxSearchHits)
+	if ok, _ := filepath.Match(g, baseName); ok {
+		return true
 	}
-	return ToolExecResult{Output: out, Status: "completed"}
+	if ok, _ := filepath.Match(g, r); ok {
+		return true
+	}
+	// Support directory prefixes (e.g. glob="internal/cost" or "internal/cost/").
+	if strings.HasPrefix(r, strings.TrimSuffix(g, "/")+"/") {
+		return true
+	}
+	return false
 }
 
 func (t *ToolExecutor) execEdit(rel, oldText, newText string) ToolExecResult {
