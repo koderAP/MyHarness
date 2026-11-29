@@ -14,6 +14,7 @@ import (
 	"github.com/myharness/harness/internal/adapter/claude"
 	"github.com/myharness/harness/internal/adapter/codex"
 	"github.com/myharness/harness/internal/adapter/cursor"
+	"github.com/myharness/harness/internal/adapter/native"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/store"
@@ -48,6 +49,7 @@ func main() {
 	reg.Register(codex.New(prices))
 	reg.Register(claude.New(prices))
 	reg.Register(cursor.New())
+	reg.Register(native.New(prices))
 
 	engine := daemon.NewEngine(absWS, st, reg, prices)
 

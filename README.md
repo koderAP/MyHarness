@@ -59,7 +59,7 @@ flowchart TD
   AD --> CX["Codex CLI (Built)"]
   AD --> CC["Claude Code (Built)"]
   AD --> CU["Cursor Agent (Built)"]
-  AD -.-> NL["Native Local Loop: Ollama / llama.cpp / MLX (M3)"]
+  AD --> NL["Native Local Loop: Ollama / llama.cpp / MLX + Seatbelt (Built)"]
 ```
 
 ```text
@@ -81,7 +81,8 @@ internal/
 - [x] **M0 + Cost Foundation:** Go control plane, SQLite WAL event store, git worktrees, Codex thin adapter, versioned pricing table, live hard budget caps
 - [x] **M1:** Claude Code (`claude -p`) and Cursor (`agent -p`) thin adapters, `harness diff <runA> <runB>`, live streaming CLI output, GitHub Actions CI
 - [ ] **M2:** Policy engine, Harness MCP server, Harness ACP agent for Zed/JetBrains
-- [ ] **M3:** Native local-model loop (Ollama / llama.cpp Metal / MLX-LM) with observation masking & repo map
+- [x] **M3a:** Native local-model loop (Ollama / llama.cpp Metal / MLX-LM), 5-tool ACI with syntax guardrails, macOS Seatbelt sandbox, deterministic observation masking & output spilling
+- [ ] **M3b:** Tree-sitter repo map & sub-agent child runs
 - [ ] **M4:** Evals & ablation harness (SWE-bench Pro V2, Terminal-Bench, private regression suite)
 - [ ] **M5:** Cost-adjusted task router with local → cheap → frontier fallback
 

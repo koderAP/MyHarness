@@ -36,6 +36,22 @@ type activeRun struct {
 	mu           sync.Mutex
 }
 
+func (ar *activeRun) setHandle(h adapter.RunHandle) {
+	ar.mu.Lock()
+	defer ar.mu.Unlock()
+	ar.handle = h
+}
+
+func (ar *activeRun) killHandle() error {
+	ar.mu.Lock()
+	h := ar.handle
+	ar.mu.Unlock()
+	if h == nil {
+		return nil
+	}
+	return h.Kill()
+}
+
 func (ar *activeRun) setBudgetExceeded(reason string) {
 	ar.mu.Lock()
 	defer ar.mu.Unlock()
@@ -271,7 +287,7 @@ func (e *Engine) CancelRun(runID string) error {
 		return fmt.Errorf("run %q is not currently active", runID)
 	}
 	ar.cancel()
-	return ar.handle.Kill()
+	return ar.killHandle()
 }
 
 func (e *Engine) launch(ad adapter.AgentAdapter, spec adapter.RunSpec, useWorktree bool) (<-chan struct{}, error) {
@@ -301,7 +317,7 @@ func (e *Engine) launch(ad adapter.AgentAdapter, spec adapter.RunSpec, useWorktr
 		_, _ = e.Store.AppendEvent(context.Background(), endEv, nil)
 		return nil, err
 	}
-	ar.handle = handle
+	ar.setHandle(handle)
 
 	e.mu.Lock()
 	e.active[spec.RunID] = ar
@@ -402,9 +418,7 @@ func (s *engineSink) Emit(ev events.Event, rawLine []byte) error {
 			}
 			if exceeded {
 				s.active.setBudgetExceeded(reason)
-				if s.active.handle != nil {
-					_ = s.active.handle.Kill()
-				}
+				_ = s.active.killHandle()
 				s.active.cancel()
 			}
 			return nil

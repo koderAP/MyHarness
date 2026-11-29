@@ -15,6 +15,7 @@ import (
 	"github.com/myharness/harness/internal/adapter/claude"
 	"github.com/myharness/harness/internal/adapter/codex"
 	"github.com/myharness/harness/internal/adapter/cursor"
+	"github.com/myharness/harness/internal/adapter/native"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
@@ -76,7 +77,7 @@ func usage() {
 	fmt.Println(`harness - cost-aware coding-agent harness CLI
 
 Usage:
-  harness run       --prompt "..." [--backend codex|claude|cursor] [--model ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
+  harness run       --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
   harness resume    <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
   harness status    [run_id]
   harness logs      <run_id> [--follow] [--verbose]
@@ -101,14 +102,16 @@ func openEmbedded(ws, dbPath string) (*daemon.Engine, *store.Store, error) {
 	reg.Register(codex.New(prices))
 	reg.Register(claude.New(prices))
 	reg.Register(cursor.New())
+	reg.Register(native.New(prices))
 	return daemon.NewEngine(ws, st, reg, prices), st, nil
 }
 
 func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	prompt := fs.String("prompt", "", "task prompt")
-	backend := fs.String("backend", "codex", "agent backend (codex)")
+	backend := fs.String("backend", "codex", "agent backend (codex|claude|cursor|native)")
 	model := fs.String("model", "", "model override")
+	baseURL := fs.String("base-url", "", "OpenAI-compatible base URL for native backend (default http://127.0.0.1:11434/v1)")
 	maxUSD := fs.Float64("max-usd", 0, "hard USD spend cap (0 = unlimited)")
 	maxTokens := fs.Int64("max-tokens", 0, "hard total token cap (0 = unlimited)")
 	timeout := fs.Duration("timeout", 0, "wall-clock timeout (e.g. 10m)")
@@ -138,12 +141,18 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 		return fmt.Errorf("invalid --sandbox %q", *sandbox)
 	}
 
+	var runEnv map[string]string
+	if *baseURL != "" {
+		runEnv = map[string]string{"HARNESS_LOCAL_BASE_URL": *baseURL}
+	}
+
 	req := daemon.StartRunRequest{
 		Backend:     *backend,
 		Model:       *model,
 		Prompt:      *prompt,
 		Permissions: perm,
 		NoWorktree:  *noWorktree,
+		Env:         runEnv,
 		Budget: cost.Budget{
 			MaxUSD:    *maxUSD,
 			MaxTokens: *maxTokens,
@@ -161,6 +170,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 			"prompt":      req.Prompt,
 			"permissions": req.Permissions,
 			"no_worktree": req.NoWorktree,
+			"env":         req.Env,
 			"budget":      req.Budget,
 			"wait":        waitRPC,
 		}, &out)

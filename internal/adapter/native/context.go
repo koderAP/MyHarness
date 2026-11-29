@@ -1,0 +1,98 @@
+package native
+
+import "fmt"
+
+// ChatMessage is an OpenAI-compatible chat message.
+type ChatMessage struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+}
+
+// ToolCall represents a single model-requested function invocation.
+type ToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// MaskConfig tunes deterministic observation masking for token reduction.
+type MaskConfig struct {
+	KeepRecentToolOutputs int // number of newest tool outputs to keep verbatim (default 4)
+	ThresholdChars        int // mask older tool outputs larger than this many chars (default 320)
+}
+
+// MaskObservations returns a copy of history where older, bulky tool observations
+// are deterministically replaced with a compact placeholder, while keeping the
+// system prompt, initial user prompt, and newest tool results intact.
+// Returns the masked message slice and total characters elided.
+func MaskObservations(history []ChatMessage, cfg MaskConfig) ([]ChatMessage, int) {
+	if cfg.KeepRecentToolOutputs <= 0 {
+		cfg.KeepRecentToolOutputs = 4
+	}
+	if cfg.ThresholdChars <= 0 {
+		cfg.ThresholdChars = 320
+	}
+
+	// Find indices of all tool result messages.
+	var toolIdxs []int
+	for i, m := range history {
+		if m.Role == "tool" {
+			toolIdxs = append(toolIdxs, i)
+		}
+	}
+
+	out := make([]ChatMessage, len(history))
+	copy(out, history)
+
+	if len(toolIdxs) <= cfg.KeepRecentToolOutputs {
+		return out, 0
+	}
+
+	cutoff := len(toolIdxs) - cfg.KeepRecentToolOutputs
+	savedChars := 0
+	for _, idx := range toolIdxs[:cutoff] {
+		orig := out[idx].Content
+		if len(orig) <= cfg.ThresholdChars {
+			continue
+		}
+		placeholder := fmt.Sprintf("[observation masked: %s output (%d chars) — re-run view/search if needed]",
+			out[idx].Name, len(orig))
+		savedChars += len(orig) - len(placeholder)
+		out[idx].Content = placeholder
+	}
+	return out, savedChars
+}
+
+// LoopDetector catches small local models getting stuck repeating the exact same tool call.
+type LoopDetector struct {
+	lastKey string
+	streak  int
+	limit   int
+}
+
+func NewLoopDetector(limit int) *LoopDetector {
+	if limit <= 0 {
+		limit = 3
+	}
+	return &LoopDetector{limit: limit}
+}
+
+// Observe returns true if the exact same (tool, args) has been called `limit` consecutive times.
+func (d *LoopDetector) Observe(name, args string) bool {
+	key := name + "|" + args
+	if key == d.lastKey {
+		d.streak++
+	} else {
+		d.lastKey = key
+		d.streak = 1
+	}
+	return d.streak >= d.limit
+}

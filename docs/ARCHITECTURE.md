@@ -20,7 +20,7 @@ flowchart TD
     WT["Git Worktree & Hidden-Ref Checkpoints (Built)"]
     POL["Policy Engine & Approvals (M2)"]
     RTR["Cost-Adjusted Task Router (M5)"]
-    CTX["Context Service: Repo Map + Masking (M3)"]
+    CTX["Context: Observation Masking + Blob Spilling (Built) / Repo Map (M3b)"]
   end
 
   subgraph STORE["Durable State"]
@@ -32,12 +32,12 @@ flowchart TD
     CX["Codex CLI: codex exec --json (Built)"]
     CC["Claude Code: claude -p stream-json (Built / Sidecar M2)"]
     CU["Cursor: agent -p stream-json (Built / ACP M2)"]
-    NL["Native Loop: Ollama / llama.cpp / MLX-LM (M3)"]
+    NL["Native Loop: Ollama / llama.cpp / MLX-LM (Built)"]
   end
 
   subgraph EXT["Shared Tools & Sandbox"]
     MCP["Harness MCP Server: search, memory, subagents (M2)"]
-    SB["Sandbox: Worktree / Seatbelt / Container (M0-M3)"]
+    SB["Sandbox: Worktree + macOS Seatbelt (Built) / Container (M5)"]
   end
 
   CLI --> RPC
@@ -49,14 +49,14 @@ flowchart TD
   ENG --> WT
   ENG -.-> POL
   ENG -.-> RTR
-  ENG -.-> CTX
+  ENG --> CTX
   ENG -->|append + SHA-256 chain| DB
   DB --> PROJ
   ENG -->|RunSpec| AD
   AD --> CX
   AD --> CC
   AD --> CU
-  AD -.-> NL
+  AD --> NL
   CX & CC & CU & NL --> SB
   CX & CC & CU & NL -.-> MCP
 ```

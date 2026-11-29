@@ -1,0 +1,395 @@
+package native
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/myharness/harness/internal/adapter"
+	"github.com/myharness/harness/internal/cost"
+	"github.com/myharness/harness/internal/events"
+)
+
+const defaultSystemPrompt = `You are a concise, disciplined coding agent running inside MyHarness.
+You have 5 tools: view, search, edit, run, submit.
+Rules:
+1. Inspect files with search() and view() before editing.
+2. Make minimal, exact edits with edit(); syntax errors are rejected automatically.
+3. Verify your work with run() (e.g. tests or build) before calling submit().
+4. Never repeat the exact same failing tool call; change approach if a tool returns an error.
+5. Call submit(summary) as soon as the task is complete.`
+
+// Adapter implements a harness-owned agent loop over any OpenAI-compatible /v1/chat/completions
+// endpoint (Ollama, llama-server --jinja, mlx_lm.server, or cloud OpenAI-compatible APIs).
+type Adapter struct {
+	BaseURL      string
+	APIKey       string
+	DefaultModel string
+	MaxSteps     int
+	Mask         MaskConfig
+	Prices       *cost.PriceTable
+	HTTPClient   *http.Client
+}
+
+// New creates a native local/OpenAI-compatible loop adapter.
+func New(prices *cost.PriceTable) *Adapter {
+	if prices == nil {
+		prices = cost.DefaultPriceTable()
+	}
+	baseURL := os.Getenv("HARNESS_LOCAL_BASE_URL")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:11434/v1"
+	}
+	apiKey := os.Getenv("HARNESS_LOCAL_API_KEY")
+	if apiKey == "" {
+		apiKey = os.Getenv("OPENAI_API_KEY")
+	}
+	return &Adapter{
+		BaseURL:      strings.TrimRight(baseURL, "/"),
+		APIKey:       apiKey,
+		DefaultModel: "ollama/qwen3:8b",
+		MaxSteps:     20,
+		Mask: MaskConfig{
+			KeepRecentToolOutputs: 4,
+			ThresholdChars:        320,
+		},
+		Prices:     prices,
+		HTTPClient: &http.Client{Timeout: 120 * time.Second},
+	}
+}
+
+func (a *Adapter) ID() string { return "native" }
+
+func (a *Adapter) Capabilities() adapter.Caps {
+	return adapter.Caps{
+		StreamingInput:   false,
+		SoftInterrupt:    true,
+		Fork:             true,
+		StructuredOutput: true,
+		TokenUsage:       true,
+		NativeUSD:        false,
+		Approvals:        false,
+	}
+}
+
+func (a *Adapter) NormalizeLine(runID, model string, raw []byte) ([]events.Event, string, error) {
+	// Native adapter emits canonical events directly during the loop.
+	return nil, "", nil
+}
+
+func (a *Adapter) Start(ctx context.Context, spec adapter.RunSpec, sink adapter.EventSink) (adapter.RunHandle, error) {
+	loopCtx, cancel := context.WithCancel(ctx)
+	h := &runHandle{
+		cancel: cancel,
+		done:   make(chan adapter.RunOutcome, 1),
+	}
+
+	go func() {
+		defer cancel()
+		outcome := a.runLoop(loopCtx, spec, sink)
+		h.done <- outcome
+		close(h.done)
+	}()
+
+	return h, nil
+}
+
+type chatRequest struct {
+	Model    string        `json:"model"`
+	Messages []ChatMessage `json:"messages"`
+	Tools    []ToolSpec    `json:"tools,omitempty"`
+}
+
+type chatResponse struct {
+	ID      string `json:"id"`
+	Model   string `json:"model"`
+	Choices []struct {
+		Index        int         `json:"index"`
+		FinishReason string      `json:"finish_reason"`
+		Message      ChatMessage `json:"message"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens        int64 `json:"prompt_tokens"`
+		CompletionTokens    int64 `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"prompt_tokens_details,omitempty"`
+		CompletionTokensDetails *struct {
+			ReasoningTokens int64 `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details,omitempty"`
+	} `json:"usage,omitempty"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapter.EventSink) adapter.RunOutcome {
+	baseURL := a.BaseURL
+	if v := spec.Env["HARNESS_LOCAL_BASE_URL"]; v != "" {
+		baseURL = strings.TrimRight(v, "/")
+	}
+	apiKey := a.APIKey
+	if v := spec.Env["HARNESS_LOCAL_API_KEY"]; v != "" {
+		apiKey = v
+	}
+
+	modelName := spec.Model
+	if modelName == "" {
+		modelName = a.DefaultModel
+	}
+	// Strip local provider prefix (e.g. "ollama/qwen3:8b" -> "qwen3:8b") for the wire request
+	// while keeping the full modelName for $0 pricing in PriceTable.
+	wireModel := stripLocalPrefix(modelName)
+
+	sysPrompt := defaultSystemPrompt
+	if spec.SystemAppend != "" {
+		sysPrompt += "\n\n" + spec.SystemAppend
+	}
+
+	// Append-only history keeps index 0..1 immutable for maximum KV/prefix-cache reuse.
+	history := []ChatMessage{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: spec.Prompt},
+	}
+
+	exec := &ToolExecutor{
+		Workdir:     spec.Workdir,
+		Permissions: spec.Permissions,
+	}
+	tools := ACITools()
+	detector := NewLoopDetector(3)
+	maxSteps := a.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = 20
+	}
+
+	var lastText string
+	for step := 1; step <= maxSteps; step++ {
+		if ctx.Err() != nil {
+			return adapter.RunOutcome{Status: "cancelled", FinalText: lastText, Error: ctx.Err().Error()}
+		}
+
+		// Deterministic observation masking before calling the model (cuts old bulky tool outputs).
+		maskedHistory, _ := MaskObservations(history, a.Mask)
+
+		resp, rawBody, err := a.callCompletion(ctx, baseURL, apiKey, chatRequest{
+			Model:    wireModel,
+			Messages: maskedHistory,
+			Tools:    tools,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return adapter.RunOutcome{Status: "cancelled", FinalText: lastText, Error: ctx.Err().Error()}
+			}
+			return adapter.RunOutcome{Status: "failed", FinalText: lastText, Error: err.Error()}
+		}
+
+		// Record usage immediately so BudgetEnforcer can halt between steps.
+		if resp.Usage != nil {
+			var cachedTok, reasonTok int64
+			if resp.Usage.PromptTokensDetails != nil {
+				cachedTok = resp.Usage.PromptTokensDetails.CachedTokens
+			}
+			if resp.Usage.CompletionTokensDetails != nil {
+				reasonTok = resp.Usage.CompletionTokensDetails.ReasoningTokens
+			}
+			priced := a.Prices.Price(modelName, resp.Usage.PromptTokens, cachedTok, resp.Usage.CompletionTokens, reasonTok)
+			usageEv, _ := events.NewEvent(spec.RunID, events.KindUsage, "", fmt.Sprintf("step-%d", step), events.UsagePayload{
+				Model:             modelName,
+				InputTokens:       resp.Usage.PromptTokens,
+				CachedInputTokens: cachedTok,
+				OutputTokens:      resp.Usage.CompletionTokens,
+				ReasoningTokens:   reasonTok,
+				CostUSD:           priced.CostUSD,
+				CacheSavingsUSD:   priced.CacheSavingsUSD,
+				Estimated:         priced.Estimated,
+			})
+			_ = sink.Emit(usageEv, rawBody)
+			if ctx.Err() != nil {
+				return adapter.RunOutcome{Status: "cancelled", FinalText: lastText, Error: ctx.Err().Error()}
+			}
+		} else {
+			_ = sink.EmitRaw(rawBody)
+		}
+
+		if len(resp.Choices) == 0 {
+			return adapter.RunOutcome{Status: "failed", FinalText: lastText, Error: "model returned no choices"}
+		}
+
+		msg := resp.Choices[0].Message
+		if strings.TrimSpace(msg.Content) != "" {
+			lastText = msg.Content
+			ev, _ := events.NewEvent(spec.RunID, events.KindMsgFinal, "", fmt.Sprintf("step-%d", step), events.MsgPayload{
+				Role: "assistant",
+				Text: msg.Content,
+			})
+			_ = sink.Emit(ev, nil)
+		}
+
+		history = append(history, msg)
+
+		// No tool calls -> model finished naturally.
+		if len(msg.ToolCalls) == 0 {
+			return adapter.RunOutcome{Status: "completed", FinalText: lastText}
+		}
+
+		// Execute requested tool calls.
+		for _, tc := range msg.ToolCalls {
+			if ctx.Err() != nil {
+				return adapter.RunOutcome{Status: "cancelled", FinalText: lastText, Error: ctx.Err().Error()}
+			}
+			callID := tc.ID
+			if callID == "" {
+				callID = fmt.Sprintf("call_%d_%s", step, tc.Function.Name)
+			}
+
+			cmdPreview := extractNativePreview(tc.Function.Name, tc.Function.Arguments)
+			callEv, _ := events.NewEvent(spec.RunID, events.KindToolCall, "", callID, events.ToolCallPayload{
+				CallID:  callID,
+				Name:    tc.Function.Name,
+				Args:    json.RawMessage(tc.Function.Arguments),
+				Command: cmdPreview,
+			})
+			_ = sink.Emit(callEv, nil)
+
+			if detector.Observe(tc.Function.Name, tc.Function.Arguments) {
+				hint := "error: repeated identical tool call detected 3 times in a row — change your arguments or approach, or call submit()."
+				resEv, _ := events.NewEvent(spec.RunID, events.KindToolResult, callID, callID, events.ToolResultPayload{
+					CallID: callID,
+					Name:   tc.Function.Name,
+					Output: hint,
+					Status: "failed",
+				})
+				_ = sink.Emit(resEv, nil)
+				history = append(history, ChatMessage{
+					Role:       "tool",
+					ToolCallID: callID,
+					Name:       tc.Function.Name,
+					Content:    hint,
+				})
+				continue
+			}
+
+			res := exec.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
+			resEv, _ := events.NewEvent(spec.RunID, events.KindToolResult, callID, callID, events.ToolResultPayload{
+				CallID:   callID,
+				Name:     tc.Function.Name,
+				Output:   res.Output,
+				ExitCode: res.ExitCode,
+				Status:   res.Status,
+				Files:    res.Files,
+			})
+			_ = sink.Emit(resEv, nil)
+
+			if res.Submitted {
+				final := res.Summary
+				if final == "" {
+					final = lastText
+				}
+				if final != "" && final != lastText {
+					ev, _ := events.NewEvent(spec.RunID, events.KindMsgFinal, callID, callID, events.MsgPayload{
+						Role: "assistant",
+						Text: final,
+					})
+					_ = sink.Emit(ev, nil)
+				}
+				return adapter.RunOutcome{Status: "completed", FinalText: final}
+			}
+
+			history = append(history, ChatMessage{
+				Role:       "tool",
+				ToolCallID: callID,
+				Name:       tc.Function.Name,
+				Content:    res.Output,
+			})
+		}
+	}
+
+	return adapter.RunOutcome{
+		Status:    "failed",
+		FinalText: lastText,
+		Error:     fmt.Sprintf("step cap reached (%d steps) without submit()", maxSteps),
+	}
+}
+
+func (a *Adapter) callCompletion(ctx context.Context, baseURL, apiKey string, reqBody chatRequest) (*chatResponse, []byte, error) {
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, nil, err
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	client := a.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("POST %s: %w", endpoint, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, raw, fmt.Errorf("HTTP %d from %s: %s", resp.StatusCode, endpoint, strings.TrimSpace(string(raw)))
+	}
+	var parsed chatResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, raw, fmt.Errorf("decode chat completion response: %w", err)
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return nil, raw, fmt.Errorf("model error: %s", parsed.Error.Message)
+	}
+	return &parsed, raw, nil
+}
+
+func stripLocalPrefix(model string) string {
+	for _, p := range []string{"ollama/", "local/", "mlx/", "llama/"} {
+		if strings.HasPrefix(strings.ToLower(model), p) {
+			return model[len(p):]
+		}
+	}
+	return model
+}
+
+func extractNativePreview(name, rawArgs string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rawArgs), &m); err != nil {
+		return ""
+	}
+	for _, k := range []string{"command", "path", "pattern", "summary"} {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+type runHandle struct {
+	cancel context.CancelFunc
+	done   chan adapter.RunOutcome
+	mu     sync.Mutex
+}
+
+func (h *runHandle) Interrupt() error        { h.cancel(); return nil }
+func (h *runHandle) Kill() error             { h.cancel(); return nil }
+func (h *runHandle) ResumeHandle() string    { return "" }
+func (h *runHandle) Wait() adapter.RunOutcome { return <-h.done }
