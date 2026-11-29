@@ -9,7 +9,7 @@ flowchart TD
   subgraph UX["User & Editor Surfaces"]
     CLI["harness CLI (Built)"]
     TUI["TUI / Read-Only Trace Viewer (M4)"]
-    ED["Editors: Zed / JetBrains via ACP (M2)"]
+    ED["Editors: Zed / JetBrains via harness acp (Built)"]
   end
 
   subgraph CP["Control Plane — harnessd (Go)"]
@@ -18,7 +18,7 @@ flowchart TD
     BUD["Live Budget Enforcer: MaxUSD / MaxTokens (Built)"]
     PRC["Versioned Price Table & Cache Math (Built)"]
     WT["Git Worktree & Hidden-Ref Checkpoints (Built)"]
-    POL["Policy Engine & Approvals (M2)"]
+    POL["Policy Engine: Path & Command Guardrails (Built)"]
     RTR["3-Tier Router + Sys1 Pre-Hooks: harness route --sys1-router --acon (Built)"]
     CTX["Context: AST Repo Map + Observation Masking + ACON + Blob Spilling (Built)"]
     EXP["SFT Trajectory Exporter: harness export-sft (Built)"]
@@ -44,12 +44,12 @@ flowchart TD
 
   CLI --> RPC
   TUI -.-> RPC
-  ED -.-> RPC
+  ED --> RPC
   RPC --> ENG
   ENG --> BUD
   ENG --> PRC
   ENG --> WT
-  ENG -.-> POL
+  ENG --> POL
   ENG --> RTR
   ENG --> CTX
   DB --> EXP

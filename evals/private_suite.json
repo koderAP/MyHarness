@@ -1,0 +1,27 @@
+[
+  {
+    "id": "qa-budget-enforcer",
+    "prompt": "Explain how BudgetEnforcer works",
+    "must_contain_any": ["MaxUSD", "Record", "budget", "exceeded", "token"]
+  },
+  {
+    "id": "qa-hash-chain",
+    "prompt": "Which file implements SHA-256 hash chaining for events and what method computes it?",
+    "must_contain_any": ["ComputeHash", "events.go", "sha256"]
+  },
+  {
+    "id": "qa-seatbelt",
+    "prompt": "How does MyHarness sandbox shell commands on macOS?",
+    "must_contain_any": ["sandbox-exec", "Seatbelt", "seatbelt.go", "deny file-write"]
+  },
+  {
+    "id": "qa-observation-masking",
+    "prompt": "How does deterministic observation masking reduce tokens in the native loop?",
+    "must_contain_any": ["MaskObservations", "context.go", "observation masked", "KeepRecent"]
+  },
+  {
+    "id": "qa-policy-engine",
+    "prompt": "What file writes and shell commands are blocked by default in the policy engine?",
+    "must_contain_any": ["policy.go", "git push", ".env", "CheckWrite", "CheckCommand"]
+  }
+]

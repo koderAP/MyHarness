@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/myharness/harness/internal/adapter"
+	"github.com/myharness/harness/internal/policy"
 	"github.com/myharness/harness/internal/sandbox"
 )
 
@@ -136,6 +137,14 @@ type ToolExecResult struct {
 type ToolExecutor struct {
 	Workdir     string
 	Permissions adapter.PermissionProfile
+	Policy      *policy.Engine
+}
+
+func (t *ToolExecutor) policyEngine() *policy.Engine {
+	if t.Policy != nil {
+		return t.Policy
+	}
+	return policy.NewEngine(filepath.Join(t.Workdir, ".harness", "policy.json"))
 }
 
 // Execute dispatches a single tool call by name and JSON arguments.
@@ -356,6 +365,9 @@ func (t *ToolExecutor) execEdit(rel, oldText, newText string) ToolExecResult {
 	if t.Permissions == adapter.PermReadOnly {
 		return ToolExecResult{Output: "error: edit denied in read-only permission mode", Status: "failed"}
 	}
+	if dec := t.policyEngine().CheckWrite(rel); !dec.Allowed {
+		return ToolExecResult{Output: "error: " + dec.Reason, Status: "failed"}
+	}
 	full, err := t.safePath(rel)
 	if err != nil {
 		return ToolExecResult{Output: "error: " + err.Error(), Status: "failed"}
@@ -418,6 +430,9 @@ func checkSyntax(rel, content string) error {
 func (t *ToolExecutor) execRun(ctx context.Context, command string, timeoutSec int) ToolExecResult {
 	if command == "" {
 		return ToolExecResult{Output: "error: command is required", Status: "failed"}
+	}
+	if dec := t.policyEngine().CheckCommand(command); !dec.Allowed {
+		return ToolExecResult{Output: "error: " + dec.Reason, Status: "failed"}
 	}
 	timeout := defaultRunTimeout
 	if timeoutSec > 0 {

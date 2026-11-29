@@ -81,10 +81,10 @@ internal/
 - [x] **M0 + Cost Foundation:** Go control plane, SQLite WAL event store, git worktrees, Codex thin adapter, versioned pricing table, live hard budget caps
 - [x] **M1:** Claude Code (`claude -p`) and Cursor (`agent -p`) thin adapters, `harness diff <runA> <runB>`, live streaming CLI output, GitHub Actions CI
 - [x] **M2a (Harness MCP Server):** `harness mcp` stdio server exposing `repo_map`, `search_code`, `cost_summary`, and `$0` ACON `compress_log` to Claude Code / Codex / Cursor / Zed
-- [ ] **M2b:** Policy engine & Harness ACP agent for Zed/JetBrains
+- [x] **M2b (Policy + ACP):** Policy engine (`internal/policy`, blocks `.git`/`.env`/`git push`/`sudo`) + `harness acp` stdio agent for Zed and JetBrains
 - [x] **M3a:** Native local-model loop (Ollama / llama.cpp Metal / MLX-LM), 5-tool ACI with syntax guardrails, macOS Seatbelt sandbox, deterministic observation masking & output spilling
-- [x] **M3b (Repo Map):** Zero-CGO AST symbol map (`harness repomap`, `--repomap` flag on `run`/`route`)
-- [x] **M4 (Eval Wrapper + SFT Export):** Harbor `BaseInstalledAgent` wrapper (`evals/harbor_agent.py`), `Makefile` Terminal-Bench targets, and `harness export-sft` for 1B model distillation
+- [x] **M3b (Repo Map):** Zero-CGO AST symbol map (`harness repomap`, `--repomap` flag on `run`/`route`, default ON for `route`)
+- [x] **M4 (Evals + SFT Export):** Harbor `BaseInstalledAgent` wrapper (`evals/harbor_agent.py`), 5-task private repo eval runner (`make eval-private`), and `harness export-sft` for 1B model distillation
 - [x] **M5a (Cost Router + Sys1 1.7B):** Integrated `local/myharness-sys1` (`MyHarness-Sys1-1.7B-GRPO`, 970 MB IQ4_XS), 3-tier `harness route --sys1-router --acon` (local `$0` → `cheap-api` → `frontier`), ACON observation compression, and `scripts/serve-sys1.sh` / `scripts/bench-sys1.sh`
 
 ## License

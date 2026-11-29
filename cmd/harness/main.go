@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/myharness/harness/internal/acp"
 	"github.com/myharness/harness/internal/adapter"
 	"github.com/myharness/harness/internal/adapter/claude"
 	"github.com/myharness/harness/internal/adapter/codex"
@@ -66,6 +67,8 @@ func main() {
 		err = cmdRepoMap(absWS, args)
 	case "mcp":
 		err = cmdMCP(absWS, dbPath)
+	case "acp":
+		err = cmdACP(absWS, dbPath, args)
 	case "cancel":
 		err = cmdCancel(sockPath, args)
 	case "reproject":
@@ -98,6 +101,7 @@ Usage:
   harness diff       <runA> <runB>
   harness repomap    [--max-chars 3200]
   harness mcp        (run Harness MCP server over stdio)
+  harness acp        [--backend native|codex] [--model local/myharness-sys1] [--max-usd 0.35] (ACP stdio agent for Zed/JetBrains)
   harness export-sft [--out path.jsonl] [--status completed] [--run <run_id>] [--mask]
   harness cancel     <run_id>
   harness reproject  <run_id>`)
@@ -629,7 +633,7 @@ func cmdRoute(ws, dbPath string, args []string) error {
 	maxLocalSteps := fs.Int("max-local-steps", 12, "max System-1 steps before escalating")
 	useSys1Router := fs.Bool("sys1-router", false, "enable MyHarness-Sys1-1.7B-GRPO Task Router pre-hook")
 	useACON := fs.Bool("acon", false, "enable MyHarness-Sys1-1.7B-GRPO ACON Observation Compressor before cloud handoff")
-	useRepoMap := fs.Bool("repomap", false, "inject a compact workspace symbol map (~800 tokens)")
+	useRepoMap := fs.Bool("repomap", true, "inject a compact workspace symbol map (~800 tokens, default true)")
 	maxUSD := fs.Float64("max-usd", 0.35, "hard USD cap across the routed run")
 	maxTokens := fs.Int64("max-tokens", 0, "hard token cap")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-attempt wall-clock timeout")
@@ -781,4 +785,21 @@ func cmdMCP(ws, dbPath string) error {
 		Store:     st,
 	}
 	return srv.ServeStdio(context.Background(), os.Stdin, os.Stdout)
+}
+
+func cmdACP(ws, dbPath string, args []string) error {
+	fs := flag.NewFlagSet("acp", flag.ContinueOnError)
+	backend := fs.String("backend", "native", "default backend (native|codex|claude|cursor)")
+	model := fs.String("model", "local/myharness-sys1", "default model")
+	maxUSD := fs.Float64("max-usd", 0.35, "hard USD spend cap per prompt")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	engine, st, err := openEmbedded(ws, dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ag := acp.NewAgent(engine, *backend, *model, *maxUSD)
+	return ag.ServeStdio(context.Background(), os.Stdin, os.Stdout)
 }

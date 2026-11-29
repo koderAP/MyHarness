@@ -1,4 +1,4 @@
-.PHONY: build test test-race eval-build-linux eval-tb-smoke export-sft
+.PHONY: build test test-race eval-build-linux eval-tb-smoke eval-private export-sft
 
 build:
 	mkdir -p bin
@@ -21,6 +21,9 @@ eval-tb-smoke: eval-build-linux
 		--n-tasks 10 \
 		--agent-import-path evals.harbor_agent:MyHarnessAgent \
 		--model $${HARNESS_EVAL_MODEL:-gpt-5-mini}
+
+eval-private: build
+	python3 evals/run_private_eval.py --backend $${HARNESS_EVAL_BACKEND:-native} --model $${HARNESS_EVAL_MODEL:-local/myharness-sys1} --repomap
 
 export-sft: build
 	./bin/harness export-sft --mask --out .harness/sft-trajectories.jsonl
