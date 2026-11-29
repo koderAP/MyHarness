@@ -19,8 +19,9 @@ flowchart TD
     PRC["Versioned Price Table & Cache Math (Built)"]
     WT["Git Worktree & Hidden-Ref Checkpoints (Built)"]
     POL["Policy Engine & Approvals (M2)"]
-    RTR["Cost-Adjusted Task Router (M5)"]
+    RTR["System-1 -> System-2 Cost Router: harness route (Built)"]
     CTX["Context: Observation Masking + Blob Spilling (Built) / Repo Map (M3b)"]
+    EXP["SFT Trajectory Exporter: harness export-sft (Built)"]
   end
 
   subgraph STORE["Durable State"]
@@ -35,9 +36,10 @@ flowchart TD
     NL["Native Loop: Ollama / llama.cpp / MLX-LM (Built)"]
   end
 
-  subgraph EXT["Shared Tools & Sandbox"]
+  subgraph EXT["Shared Tools, Evals & Sandbox"]
     MCP["Harness MCP Server: search, memory, subagents (M2)"]
     SB["Sandbox: Worktree + macOS Seatbelt (Built) / Container (M5)"]
+    EV["Harbor / Terminal-Bench Eval Wrapper (Built)"]
   end
 
   CLI --> RPC
@@ -48,8 +50,10 @@ flowchart TD
   ENG --> PRC
   ENG --> WT
   ENG -.-> POL
-  ENG -.-> RTR
+  ENG --> RTR
   ENG --> CTX
+  DB --> EXP
+  EV -.drives.-> CLI
   ENG -->|append + SHA-256 chain| DB
   DB --> PROJ
   ENG -->|RunSpec| AD

@@ -19,6 +19,8 @@ import (
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
+	"github.com/myharness/harness/internal/export"
+	"github.com/myharness/harness/internal/router"
 	"github.com/myharness/harness/internal/store"
 )
 
@@ -44,6 +46,8 @@ func main() {
 	switch cmd {
 	case "run":
 		err = cmdRun(absWS, dbPath, sockPath, args)
+	case "route":
+		err = cmdRoute(absWS, dbPath, args)
 	case "resume":
 		err = cmdResume(absWS, dbPath, sockPath, args)
 	case "status":
@@ -54,6 +58,8 @@ func main() {
 		err = cmdCost(dbPath, sockPath, args)
 	case "diff":
 		err = cmdDiff(dbPath, sockPath, args)
+	case "export-sft":
+		err = cmdExportSFT(dbPath, args)
 	case "cancel":
 		err = cmdCancel(sockPath, args)
 	case "reproject":
@@ -77,14 +83,16 @@ func usage() {
 	fmt.Println(`harness - cost-aware coding-agent harness CLI
 
 Usage:
-  harness run       --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
-  harness resume    <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
-  harness status    [run_id]
-  harness logs      <run_id> [--follow] [--verbose]
-  harness cost      [--run <run_id>]
-  harness diff      <runA> <runB>
-  harness cancel    <run_id>
-  harness reproject <run_id>`)
+  harness run        --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
+  harness route      --prompt "..." [--local-model ollama/qwen3:4b] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35] [--always-local]
+  harness resume     <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
+  harness status     [run_id]
+  harness logs       <run_id> [--follow] [--verbose]
+  harness cost       [--run <run_id>]
+  harness diff       <runA> <runB>
+  harness export-sft [--out path.jsonl] [--status completed] [--run <run_id>] [--mask]
+  harness cancel     <run_id>
+  harness reproject  <run_id>`)
 }
 
 func daemonAvailable(sockPath string) bool {
@@ -590,5 +598,123 @@ func cmdReproject(dbPath, sockPath string, args []string) error {
 	}
 	fmt.Printf("Reprojected %s cleanly.\n", run.RunID)
 	printRunDetail(run)
+	return nil
+}
+
+func cmdRoute(ws, dbPath string, args []string) error {
+	fs := flag.NewFlagSet("route", flag.ContinueOnError)
+	prompt := fs.String("prompt", "", "task prompt")
+	localModel := fs.String("local-model", "ollama/qwen3:4b", "System-1 local model ($0)")
+	baseURL := fs.String("base-url", "", "optional OpenAI-compatible base URL for System 1")
+	escalateBackend := fs.String("escalate-backend", "codex", "System-2 backend on failure/escalation")
+	escalateModel := fs.String("escalate-model", "", "optional System-2 model override")
+	verifyCmd := fs.String("verify", "", "optional shell test command to verify System 1 before accepting")
+	maxUSD := fs.Float64("max-usd", 0.35, "hard USD cap across the routed run")
+	maxTokens := fs.Int64("max-tokens", 0, "hard token cap")
+	timeout := fs.Duration("timeout", 5*time.Minute, "per-attempt wall-clock timeout")
+	sandboxMode := fs.String("sandbox", "workspace-write", "permission profile: read-only | workspace-write | full")
+	noWorktree := fs.Bool("no-worktree", false, "run directly in workspace")
+	alwaysLocal := fs.Bool("always-local", false, "always try System 1 first even on multi-file tasks")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *prompt == "" && fs.NArg() > 0 {
+		*prompt = strings.Join(fs.Args(), " ")
+	}
+	if *prompt == "" {
+		return fmt.Errorf("--prompt is required")
+	}
+
+	perm := adapter.PermEditWorkspace
+	switch *sandboxMode {
+	case "read-only":
+		perm = adapter.PermReadOnly
+	case "workspace-write", "edit-workspace", "edit+exec":
+		perm = adapter.PermEditWorkspace
+	case "full":
+		perm = adapter.PermFull
+	default:
+		return fmt.Errorf("invalid --sandbox %q", *sandboxMode)
+	}
+
+	engine, st, err := openEmbedded(ws, dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	c := useColor()
+	class := router.Classify(*prompt)
+	fmt.Printf("%s  class=%s  system1=%s  system2=%s  cap=$%.2f\n",
+		paint(c, ansiCyan, "⇄ route "), class, *localModel, *escalateBackend, *maxUSD)
+
+	res, err := router.Run(context.Background(), engine, *prompt, router.Config{
+		LocalBackend:    "native",
+		LocalModel:      *localModel,
+		LocalBaseURL:    *baseURL,
+		EscalateBackend: *escalateBackend,
+		EscalateModel:   *escalateModel,
+		VerifyCmd:       *verifyCmd,
+		Permissions:     perm,
+		NoWorktree:      *noWorktree,
+		AlwaysTryLocal:  *alwaysLocal,
+		Budget: cost.Budget{
+			MaxUSD:    *maxUSD,
+			MaxTokens: *maxTokens,
+			WallMs:    timeout.Milliseconds(),
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if res.Escalated {
+		fmt.Printf("%s  %s\n", paint(c, ansiYellow, "↑ escalated"), res.EscalateWhy)
+	} else {
+		fmt.Printf("%s  solved locally at $0.0000 (no cloud API call)\n", paint(c, ansiGreen, "✓ system1"))
+	}
+	printRunDetail(res.FinalRun)
+	return nil
+}
+
+func cmdExportSFT(dbPath string, args []string) error {
+	fs := flag.NewFlagSet("export-sft", flag.ContinueOnError)
+	outPath := fs.String("out", "", "output JSONL file path (default stdout)")
+	statusFilter := fs.String("status", "", "filter by run status (e.g. completed)")
+	runID := fs.String("run", "", "export only a single run_id")
+	mask := fs.Bool("mask", true, "apply deterministic observation masking to older bulky tool outputs")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	var w io.Writer = os.Stdout
+	if *outPath != "" {
+		if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+			return err
+		}
+		f, err := os.Create(*outPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w = f
+	}
+
+	n, err := export.ExportSFT(context.Background(), st, w, export.Options{
+		RunID:        *runID,
+		StatusFilter: *statusFilter,
+		ApplyMasking: *mask,
+	})
+	if err != nil {
+		return err
+	}
+	if *outPath != "" {
+		fmt.Printf("Exported %d SFT trajectory(ies) to %s\n", n, *outPath)
+	}
 	return nil
 }

@@ -1,5 +1,6 @@
 # Binaries
 /bin/
+/evals/bin/
 /harness
 /harnessd
 *.exe

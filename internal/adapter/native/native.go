@@ -102,10 +102,11 @@ func (a *Adapter) Start(ctx context.Context, spec adapter.RunSpec, sink adapter.
 }
 
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []ChatMessage `json:"messages"`
-	Tools    []ToolSpec    `json:"tools,omitempty"`
-	Think    *bool         `json:"think,omitempty"`
+	Model           string        `json:"model"`
+	Messages        []ChatMessage `json:"messages"`
+	Tools           []ToolSpec    `json:"tools,omitempty"`
+	Think           *bool         `json:"think,omitempty"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
 }
 
 type chatResponse struct {
@@ -155,9 +156,11 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 	}
 	// Disable verbose chain-of-thought by default on local Qwen3 models for fast System-1 tool calls.
 	var thinkFlag *bool
+	var reasoningEffort string
 	if isLocalModel(modelName) && strings.Contains(strings.ToLower(wireModel), "qwen3") {
 		f := false
 		thinkFlag = &f
+		reasoningEffort = "none"
 		sysPrompt += "\n/no_think"
 	}
 
@@ -188,10 +191,11 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 		maskedHistory, _ := MaskObservations(history, a.Mask)
 
 		resp, rawBody, err := a.callCompletion(ctx, baseURL, apiKey, chatRequest{
-			Model:    wireModel,
-			Messages: maskedHistory,
-			Tools:    tools,
-			Think:    thinkFlag,
+			Model:           wireModel,
+			Messages:        maskedHistory,
+			Tools:           tools,
+			Think:           thinkFlag,
+			ReasoningEffort: reasoningEffort,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
