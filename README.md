@@ -46,6 +46,22 @@ go build -o bin/harness  ./cmd/harness
 
 ## Architecture
 
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full component diagram, run lifecycle sequence diagram, and week-by-week December 2026 plan.
+
+```mermaid
+flowchart TD
+  CLI["harness CLI (Built)"] --> RPC["harnessd Unix JSON-RPC (Built)"]
+  ED["Zed / JetBrains via ACP (M2)"] -.-> RPC
+  RPC --> ENG["Run Engine & Live Budget Guard (Built)"]
+  ENG --> DB[("SQLite WAL Event Store + Projections (Built)")]
+  ENG --> WT["Git Worktrees & Hidden-Ref Checkpoints (Built)"]
+  ENG --> AD["AgentAdapter Registry (Built)"]
+  AD --> CX["Codex CLI (Built)"]
+  AD -.-> CC["Claude Code (M1/M2)"]
+  AD -.-> CU["Cursor Agent (M1/M2)"]
+  AD -.-> NL["Native Local Loop: Ollama / llama.cpp / MLX (M3)"]
+```
+
 ```text
 cmd/
   harness/          CLI client (auto-connects to harnessd or runs embedded)
