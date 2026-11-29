@@ -446,6 +446,27 @@ func (s *Store) ListRawEvents(ctx context.Context, runID string) ([]RawEvent, er
 	return out, rows.Err()
 }
 
+// ListFilesTouched returns the distinct files recorded as touched by runID, ordered by path.
+func (s *Store) ListFilesTouched(ctx context.Context, runID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT path FROM files_touched WHERE run_id = ? ORDER BY path ASC`, runID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, rows.Err()
+}
+
 // GetRun returns the projected RunSummary for runID.
 func (s *Store) GetRun(ctx context.Context, runID string) (*RunSummary, error) {
 	var r RunSummary

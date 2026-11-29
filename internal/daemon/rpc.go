@@ -184,6 +184,19 @@ func (s *Server) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 		}
 		return okResp(runs)
 
+	case "run.files":
+		var p struct {
+			RunID string `json:"run_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return errResp(-32602, err)
+		}
+		files, err := s.Engine.Store.ListFilesTouched(ctx, p.RunID)
+		if err != nil {
+			return errResp(-32000, err)
+		}
+		return okResp(files)
+
 	case "run.events":
 		var p struct {
 			RunID    string `json:"run_id"`

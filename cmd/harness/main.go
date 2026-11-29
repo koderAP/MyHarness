@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,8 @@ func main() {
 		err = cmdLogs(dbPath, sockPath, args)
 	case "cost":
 		err = cmdCost(dbPath, sockPath, args)
+	case "diff":
+		err = cmdDiff(dbPath, sockPath, args)
 	case "cancel":
 		err = cmdCancel(sockPath, args)
 	case "reproject":
@@ -77,6 +80,7 @@ Usage:
   harness status    [run_id]
   harness logs      <run_id> [--follow]
   harness cost      [--run <run_id>]
+  harness diff      <runA> <runB>
   harness cancel    <run_id>
   harness reproject <run_id>`)
 }
@@ -393,6 +397,88 @@ func cmdCost(dbPath, sockPath string, args []string) error {
 	}
 	fmt.Fprintf(tw, "TOTAL\t-\t%d\t%d\t%.1f%%\t%d\t$%.4f\t$%.4f\n",
 		totalIn, totalCached, totalHit, totalOut, totalCost, totalSaved)
+	return tw.Flush()
+}
+
+func cmdDiff(dbPath, sockPath string, args []string) error {
+	if len(args) != 2 {
+		return fmt.Errorf("usage: harness diff <runA> <runB>")
+	}
+	runAID, runBID := args[0], args[1]
+
+	var runA, runB *store.RunSummary
+	var filesA, filesB []string
+	if daemonAvailable(sockPath) {
+		var outA, outB store.RunSummary
+		if err := daemon.Call(sockPath, "run.get", map[string]string{"run_id": runAID}, &outA); err != nil {
+			return err
+		}
+		if err := daemon.Call(sockPath, "run.get", map[string]string{"run_id": runBID}, &outB); err != nil {
+			return err
+		}
+		if err := daemon.Call(sockPath, "run.files", map[string]string{"run_id": runAID}, &filesA); err != nil {
+			return err
+		}
+		if err := daemon.Call(sockPath, "run.files", map[string]string{"run_id": runBID}, &filesB); err != nil {
+			return err
+		}
+		runA, runB = &outA, &outB
+	} else {
+		st, err := store.Open(dbPath)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+
+		if runA, err = st.GetRun(context.Background(), runAID); err != nil {
+			return err
+		}
+		if runB, err = st.GetRun(context.Background(), runBID); err != nil {
+			return err
+		}
+		if filesA, err = st.ListFilesTouched(context.Background(), runAID); err != nil {
+			return err
+		}
+		if filesB, err = st.ListFilesTouched(context.Background(), runBID); err != nil {
+			return err
+		}
+	}
+
+	if runA == nil || runA.RunID == "" {
+		return fmt.Errorf("run %q not found", runAID)
+	}
+	if runB == nil || runB.RunID == "" {
+		return fmt.Errorf("run %q not found", runBID)
+	}
+	return writeDiffComparison(os.Stdout, runA, filesA, runB, filesB)
+}
+
+func writeDiffComparison(w io.Writer, runA *store.RunSummary, filesA []string, runB *store.RunSummary, filesB []string) error {
+	cacheHit := func(r *store.RunSummary) float64 {
+		if r.InputTokens == 0 {
+			return 0
+		}
+		return 100 * float64(r.CachedInputTokens) / float64(r.InputTokens)
+	}
+	formatFiles := func(files []string) string {
+		if len(files) == 0 {
+			return "-"
+		}
+		return strings.Join(files, ", ")
+	}
+
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintf(tw, "FIELD\t%s\t%s\n", runA.RunID, runB.RunID)
+	fmt.Fprintf(tw, "BACKEND\t%s\t%s\n", runA.Backend, runB.Backend)
+	fmt.Fprintf(tw, "MODEL\t%s\t%s\n", runA.Model, runB.Model)
+	fmt.Fprintf(tw, "STATUS\t%s\t%s\n", runA.Status, runB.Status)
+	fmt.Fprintf(tw, "INPUT TOKENS\t%d\t%d\n", runA.InputTokens, runB.InputTokens)
+	fmt.Fprintf(tw, "CACHED TOKENS\t%d\t%d\n", runA.CachedInputTokens, runB.CachedInputTokens)
+	fmt.Fprintf(tw, "OUTPUT TOKENS\t%d\t%d\n", runA.OutputTokens, runB.OutputTokens)
+	fmt.Fprintf(tw, "CACHE HIT\t%.1f%%\t%.1f%%\n", cacheHit(runA), cacheHit(runB))
+	fmt.Fprintf(tw, "COST USD\t$%.4f\t$%.4f\n", runA.CostUSD, runB.CostUSD)
+	fmt.Fprintf(tw, "CACHE SAVINGS USD\t$%.4f\t$%.4f\n", runA.CacheSavingsUSD, runB.CacheSavingsUSD)
+	fmt.Fprintf(tw, "FILES TOUCHED\t%s\t%s\n", formatFiles(filesA), formatFiles(filesB))
 	return tw.Flush()
 }
 

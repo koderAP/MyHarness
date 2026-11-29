@@ -122,4 +122,28 @@ func TestEngineHardBudgetEnforcementAndRPC(t *testing.T) {
 	if len(usage) != 1 || usage[0].CostUSD < 0.24 {
 		t.Fatalf("unexpected usage summary: %+v", usage)
 	}
+
+	filesEv, err := events.NewEvent(run.RunID, events.KindToolResult, "", "", events.ToolResultPayload{
+		Files: []string{"z.go", "a.go"},
+	})
+	if err != nil {
+		t.Fatalf("NewEvent files: %v", err)
+	}
+	if _, err := st.AppendEvent(ctx, filesEv, nil); err != nil {
+		t.Fatalf("AppendEvent files: %v", err)
+	}
+
+	var files []string
+	if err := callPipe("run.files", map[string]string{"run_id": run.RunID}, &files); err != nil {
+		t.Fatalf("run.files RPC: %v", err)
+	}
+	wantFiles := []string{"a.go", "z.go"}
+	if len(files) != len(wantFiles) {
+		t.Fatalf("run.files = %v, want %v", files, wantFiles)
+	}
+	for i := range files {
+		if files[i] != wantFiles[i] {
+			t.Fatalf("run.files = %v, want %v", files, wantFiles)
+		}
+	}
 }

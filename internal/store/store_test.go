@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/myharness/harness/internal/events"
@@ -96,5 +97,33 @@ func TestStoreAppendProjectionsAndRecovery(t *testing.T) {
 	run2, _ := st.GetRun(ctx, runID)
 	if run2.CostUSD != run.CostUSD || run2.Status != "interrupted" {
 		t.Fatalf("rebuilt run mismatch: %+v vs %+v", run2, run)
+	}
+}
+
+func TestListFilesTouchedReturnsPathsOrderedByPath(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "harness.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	for _, files := range [][]string{{"zeta.go", "alpha.go"}, {"middle.go", "alpha.go"}} {
+		ev, err := events.NewEvent("run-001", events.KindToolResult, "", "", events.ToolResultPayload{Files: files})
+		if err != nil {
+			t.Fatalf("NewEvent: %v", err)
+		}
+		if _, err := st.AppendEvent(ctx, ev, nil); err != nil {
+			t.Fatalf("AppendEvent: %v", err)
+		}
+	}
+
+	files, err := st.ListFilesTouched(ctx, "run-001")
+	if err != nil {
+		t.Fatalf("ListFilesTouched: %v", err)
+	}
+	want := []string{"alpha.go", "middle.go", "zeta.go"}
+	if !reflect.DeepEqual(files, want) {
+		t.Fatalf("ListFilesTouched = %v, want %v", files, want)
 	}
 }
