@@ -61,7 +61,7 @@ func New(prices *cost.PriceTable) *Adapter {
 			ThresholdChars:        320,
 		},
 		Prices:     prices,
-		HTTPClient: &http.Client{Timeout: 120 * time.Second},
+		HTTPClient: &http.Client{Timeout: 5 * time.Minute},
 	}
 }
 
@@ -105,6 +105,7 @@ type chatRequest struct {
 	Model    string        `json:"model"`
 	Messages []ChatMessage `json:"messages"`
 	Tools    []ToolSpec    `json:"tools,omitempty"`
+	Think    *bool         `json:"think,omitempty"`
 }
 
 type chatResponse struct {
@@ -152,6 +153,13 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 	if spec.SystemAppend != "" {
 		sysPrompt += "\n\n" + spec.SystemAppend
 	}
+	// Disable verbose chain-of-thought by default on local Qwen3 models for fast System-1 tool calls.
+	var thinkFlag *bool
+	if isLocalModel(modelName) && strings.Contains(strings.ToLower(wireModel), "qwen3") {
+		f := false
+		thinkFlag = &f
+		sysPrompt += "\n/no_think"
+	}
 
 	// Append-only history keeps index 0..1 immutable for maximum KV/prefix-cache reuse.
 	history := []ChatMessage{
@@ -183,6 +191,7 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 			Model:    wireModel,
 			Messages: maskedHistory,
 			Tools:    tools,
+			Think:    thinkFlag,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -359,6 +368,16 @@ func (a *Adapter) callCompletion(ctx context.Context, baseURL, apiKey string, re
 		return nil, raw, fmt.Errorf("model error: %s", parsed.Error.Message)
 	}
 	return &parsed, raw, nil
+}
+
+func isLocalModel(model string) bool {
+	m := strings.ToLower(model)
+	for _, p := range []string{"ollama/", "local/", "mlx/", "llama/"} {
+		if strings.HasPrefix(m, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func stripLocalPrefix(model string) string {
