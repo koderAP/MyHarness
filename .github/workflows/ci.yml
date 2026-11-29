@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit & golden tests
+        run: go test -race -v ./...
+
+      - name: Build harness and harnessd
+        run: |
+          go build -o bin/harnessd ./cmd/harnessd
+          go build -o bin/harness ./cmd/harness

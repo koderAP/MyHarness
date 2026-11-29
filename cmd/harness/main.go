@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -13,7 +12,9 @@ import (
 	"time"
 
 	"github.com/myharness/harness/internal/adapter"
+	"github.com/myharness/harness/internal/adapter/claude"
 	"github.com/myharness/harness/internal/adapter/codex"
+	"github.com/myharness/harness/internal/adapter/cursor"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
@@ -75,10 +76,10 @@ func usage() {
 	fmt.Println(`harness - cost-aware coding-agent harness CLI
 
 Usage:
-  harness run       --prompt "..." [--backend codex] [--model ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree]
-  harness resume    <run_id> [--prompt "..."] [--max-usd 0.50]
+  harness run       --prompt "..." [--backend codex|claude|cursor] [--model ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
+  harness resume    <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
   harness status    [run_id]
-  harness logs      <run_id> [--follow]
+  harness logs      <run_id> [--follow] [--verbose]
   harness cost      [--run <run_id>]
   harness diff      <runA> <runB>
   harness cancel    <run_id>
@@ -98,6 +99,8 @@ func openEmbedded(ws, dbPath string) (*daemon.Engine, *store.Store, error) {
 	prices := cost.LoadPriceTable(filepath.Join(ws, ".harness", "pricing.json"))
 	reg := adapter.NewRegistry()
 	reg.Register(codex.New(prices))
+	reg.Register(claude.New(prices))
+	reg.Register(cursor.New())
 	return daemon.NewEngine(ws, st, reg, prices), st, nil
 }
 
@@ -112,6 +115,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	sandbox := fs.String("sandbox", "workspace-write", "permission profile: read-only | workspace-write | full")
 	noWorktree := fs.Bool("no-worktree", false, "run directly in workspace instead of an isolated git worktree")
 	detach := fs.Bool("detach", false, "return immediately when running against harnessd")
+	quiet := fs.Bool("quiet", false, "suppress live event stream and print only the final summary")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -150,6 +154,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	var run *store.RunSummary
 	if daemonAvailable(sockPath) {
 		var out store.RunSummary
+		waitRPC := *quiet && !*detach
 		err := daemon.Call(sockPath, "run.start", map[string]any{
 			"backend":     req.Backend,
 			"model":       req.Model,
@@ -157,21 +162,38 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 			"permissions": req.Permissions,
 			"no_worktree": req.NoWorktree,
 			"budget":      req.Budget,
-			"wait":        !*detach,
+			"wait":        waitRPC,
 		}, &out)
 		if err != nil {
 			return err
 		}
 		run = &out
+		if !*detach && !*quiet {
+			if err := streamRunEvents(nil, sockPath, true, run.RunID, run.Workdir, true, true); err != nil {
+				return err
+			}
+			var final store.RunSummary
+			if err := daemon.Call(sockPath, "run.get", map[string]string{"run_id": run.RunID}, &final); err == nil {
+				run = &final
+			}
+		}
 	} else {
 		engine, st, err := openEmbedded(ws, dbPath)
 		if err != nil {
 			return err
 		}
 		defer st.Close()
-		run, err = engine.StartRun(context.Background(), req, true)
+		run, err = engine.StartRun(context.Background(), req, *quiet)
 		if err != nil {
 			return err
+		}
+		if !*quiet {
+			if err := streamRunEvents(st, "", false, run.RunID, run.Workdir, true, true); err != nil {
+				return err
+			}
+			if final, err := st.GetRun(context.Background(), run.RunID); err == nil && final != nil {
+				run = final
+			}
 		}
 	}
 
@@ -189,6 +211,7 @@ func cmdResume(ws, dbPath, sockPath string, args []string) error {
 	model := fs.String("model", "", "optional model override")
 	maxUSD := fs.Float64("max-usd", 0, "optional USD cap override")
 	maxTokens := fs.Int64("max-tokens", 0, "optional token cap override")
+	quiet := fs.Bool("quiet", false, "suppress live event stream")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -208,21 +231,38 @@ func cmdResume(ws, dbPath, sockPath string, args []string) error {
 			"prompt": req.Prompt,
 			"model":  req.Model,
 			"budget": req.Budget,
-			"wait":   true,
+			"wait":   *quiet,
 		}, &out)
 		if err != nil {
 			return err
 		}
 		run = &out
+		if !*quiet {
+			if err := streamRunEvents(nil, sockPath, true, run.RunID, run.Workdir, true, true); err != nil {
+				return err
+			}
+			var final store.RunSummary
+			if err := daemon.Call(sockPath, "run.get", map[string]string{"run_id": run.RunID}, &final); err == nil {
+				run = &final
+			}
+		}
 	} else {
 		engine, st, err := openEmbedded(ws, dbPath)
 		if err != nil {
 			return err
 		}
 		defer st.Close()
-		run, err = engine.ResumeRun(context.Background(), req, true)
+		run, err = engine.ResumeRun(context.Background(), req, *quiet)
 		if err != nil {
 			return err
+		}
+		if !*quiet {
+			if err := streamRunEvents(st, "", false, run.RunID, run.Workdir, true, true); err != nil {
+				return err
+			}
+			if final, err := st.GetRun(context.Background(), run.RunID); err == nil && final != nil {
+				run = final
+			}
 		}
 	}
 	printRunDetail(run)
@@ -292,16 +332,18 @@ func cmdStatus(dbPath, sockPath string, args []string) error {
 
 func cmdLogs(dbPath, sockPath string, args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: harness logs <run_id> [--follow]")
+		return fmt.Errorf("usage: harness logs <run_id> [--follow] [--verbose]")
 	}
 	runID := args[0]
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	follow := fs.Bool("follow", false, "tail new events until run ends")
+	verbose := fs.Bool("verbose", false, "include every intermediate status event")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 
 	var st *store.Store
+	var workdir string
 	useDaemon := daemonAvailable(sockPath)
 	if !useDaemon {
 		var err error
@@ -310,8 +352,21 @@ func cmdLogs(dbPath, sockPath string, args []string) error {
 			return err
 		}
 		defer st.Close()
+		if r, err := st.GetRun(context.Background(), runID); err == nil && r != nil {
+			workdir = r.Workdir
+		}
+	} else {
+		var r store.RunSummary
+		if err := daemon.Call(sockPath, "run.get", map[string]string{"run_id": runID}, &r); err == nil {
+			workdir = r.Workdir
+		}
 	}
 
+	return streamRunEvents(st, sockPath, useDaemon, runID, workdir, *follow, !*verbose)
+}
+
+func streamRunEvents(st *store.Store, sockPath string, useDaemon bool, runID, workdir string, follow, compact bool) error {
+	color := useColor()
 	var afterSeq int64
 	for {
 		var evs []events.Event
@@ -330,17 +385,18 @@ func cmdLogs(dbPath, sockPath string, args []string) error {
 		ended := false
 		for _, ev := range evs {
 			afterSeq = ev.Seq
-			ts := time.Unix(0, ev.TsNs).Format("15:04:05")
-			fmt.Printf("[%s] #%d %-13s %s\n", ts, ev.Seq, ev.Kind, formatEventSummary(ev))
+			if line, ok := formatEventLine(ev, workdir, color, compact); ok {
+				fmt.Println(line)
+			}
 			if ev.Kind == events.KindRunEnded {
 				ended = true
 			}
 		}
 
-		if !*follow || ended {
+		if !follow || ended {
 			return nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 }
 
@@ -460,11 +516,15 @@ func writeDiffComparison(w io.Writer, runA *store.RunSummary, filesA []string, r
 		}
 		return 100 * float64(r.CachedInputTokens) / float64(r.InputTokens)
 	}
-	formatFiles := func(files []string) string {
+	formatFiles := func(files []string, workdir string) string {
 		if len(files) == 0 {
 			return "-"
 		}
-		return strings.Join(files, ", ")
+		clean := make([]string, 0, len(files))
+		for _, f := range files {
+			clean = append(clean, shortPath(f, workdir))
+		}
+		return strings.Join(clean, ", ")
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
@@ -478,7 +538,7 @@ func writeDiffComparison(w io.Writer, runA *store.RunSummary, filesA []string, r
 	fmt.Fprintf(tw, "CACHE HIT\t%.1f%%\t%.1f%%\n", cacheHit(runA), cacheHit(runB))
 	fmt.Fprintf(tw, "COST USD\t$%.4f\t$%.4f\n", runA.CostUSD, runB.CostUSD)
 	fmt.Fprintf(tw, "CACHE SAVINGS USD\t$%.4f\t$%.4f\n", runA.CacheSavingsUSD, runB.CacheSavingsUSD)
-	fmt.Fprintf(tw, "FILES TOUCHED\t%s\t%s\n", formatFiles(filesA), formatFiles(filesB))
+	fmt.Fprintf(tw, "FILES TOUCHED\t%s\t%s\n", formatFiles(filesA, runA.Workdir), formatFiles(filesB, runB.Workdir))
 	return tw.Flush()
 }
 
@@ -521,69 +581,4 @@ func cmdReproject(dbPath, sockPath string, args []string) error {
 	fmt.Printf("Reprojected %s cleanly.\n", run.RunID)
 	printRunDetail(run)
 	return nil
-}
-
-func printRunDetail(r *store.RunSummary) {
-	if r == nil {
-		return
-	}
-	hitPct := 0.0
-	if r.InputTokens > 0 {
-		hitPct = 100.0 * float64(r.CachedInputTokens) / float64(r.InputTokens)
-	}
-	fmt.Printf("Run:      %s (status: %s)\n", r.RunID, r.Status)
-	fmt.Printf("Backend:  %s  Model: %s\n", r.Backend, r.Model)
-	if r.Branch != "" {
-		fmt.Printf("Worktree: %s (branch: %s)\n", r.Workdir, r.Branch)
-	} else {
-		fmt.Printf("Workdir:  %s\n", r.Workdir)
-	}
-	if r.ResumeHandle != "" {
-		fmt.Printf("Resume:   %s\n", r.ResumeHandle)
-	}
-	fmt.Printf("Tokens:   in=%d cached=%d (%.1f%% hit) out=%d reasoning=%d\n",
-		r.InputTokens, r.CachedInputTokens, hitPct, r.OutputTokens, r.ReasoningTokens)
-	fmt.Printf("Cost:     $%.4f (cache saved: $%.4f)\n", r.CostUSD, r.CacheSavingsUSD)
-	if r.ErrorMsg != "" {
-		fmt.Printf("Error:    %s\n", r.ErrorMsg)
-	}
-}
-
-func formatEventSummary(ev events.Event) string {
-	switch ev.Kind {
-	case events.KindMsgDelta, events.KindMsgFinal:
-		var p events.MsgPayload
-		if json.Unmarshal(ev.Payload, &p) == nil {
-			txt := strings.ReplaceAll(p.Text, "\n", " ")
-			if len(txt) > 120 {
-				txt = txt[:120] + "..."
-			}
-			return fmt.Sprintf("[%s] %s", p.Role, txt)
-		}
-	case events.KindToolCall:
-		var p events.ToolCallPayload
-		if json.Unmarshal(ev.Payload, &p) == nil {
-			return fmt.Sprintf("%s %s", p.Name, p.Command)
-		}
-	case events.KindToolResult:
-		var p events.ToolResultPayload
-		if json.Unmarshal(ev.Payload, &p) == nil {
-			if len(p.Files) > 0 {
-				return fmt.Sprintf("%s files=%v", p.Name, p.Files)
-			}
-			return fmt.Sprintf("%s status=%s", p.Name, p.Status)
-		}
-	case events.KindUsage:
-		var p events.UsagePayload
-		if json.Unmarshal(ev.Payload, &p) == nil {
-			return fmt.Sprintf("model=%s in=%d cached=%d out=%d cost=$%.4f saved=$%.4f",
-				p.Model, p.InputTokens, p.CachedInputTokens, p.OutputTokens, p.CostUSD, p.CacheSavingsUSD)
-		}
-	case events.KindRunEnded:
-		var p events.RunEndedPayload
-		if json.Unmarshal(ev.Payload, &p) == nil {
-			return fmt.Sprintf("status=%s cost=$%.4f err=%s", p.Status, p.TotalCostUSD, p.Error)
-		}
-	}
-	return string(ev.Payload)
 }

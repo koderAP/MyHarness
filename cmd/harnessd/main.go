@@ -11,7 +11,9 @@ import (
 	"syscall"
 
 	"github.com/myharness/harness/internal/adapter"
+	"github.com/myharness/harness/internal/adapter/claude"
 	"github.com/myharness/harness/internal/adapter/codex"
+	"github.com/myharness/harness/internal/adapter/cursor"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/store"
@@ -44,6 +46,8 @@ func main() {
 	prices := cost.LoadPriceTable(filepath.Join(absWS, ".harness", "pricing.json"))
 	reg := adapter.NewRegistry()
 	reg.Register(codex.New(prices))
+	reg.Register(claude.New(prices))
+	reg.Register(cursor.New())
 
 	engine := daemon.NewEngine(absWS, st, reg, prices)
 

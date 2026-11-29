@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"sess-cursor-001","model":"composer-2","permissionMode":"default"}
+{"type":"tool_call","subtype":"started","call_id":"call_1","session_id":"sess-cursor-001","tool_call":{"writeToolCall":{"args":{"path":"internal/cost/pricing.go"}}}}
+{"type":"tool_call","subtype":"completed","call_id":"call_1","session_id":"sess-cursor-001","tool_call":{"writeToolCall":{"args":{"path":"internal/cost/pricing.go"},"result":{"success":{"linesCreated":12}}}}}
+{"type":"assistant","session_id":"sess-cursor-001","message":{"role":"assistant","content":[{"type":"text","text":"Updated pricing.go cleanly."}]}}
+{"type":"result","subtype":"success","session_id":"sess-cursor-001","is_error":false,"duration_ms":4210,"result":"Updated pricing.go cleanly."}

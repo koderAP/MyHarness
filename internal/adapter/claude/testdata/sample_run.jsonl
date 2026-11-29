@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-claude-001","model":"claude-sonnet-4-6","tools":["Bash","Edit","Read"]}
+{"type":"assistant","session_id":"sess-claude-001","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"go test ./..."}}]}}
+{"type":"user","session_id":"sess-claude-001","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok  github.com/myharness/harness/internal/cost","is_error":false}]}}
+{"type":"result","subtype":"success","session_id":"sess-claude-001","is_error":false,"result":"All tests pass.","total_cost_usd":0.0315,"usage":{"input_tokens":4000,"cache_read_input_tokens":20000,"cache_creation_input_tokens":1000,"output_tokens":900}}

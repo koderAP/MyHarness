@@ -30,8 +30,8 @@ flowchart TD
 
   subgraph AD["Adapter Layer — AgentAdapter Interface (Built)"]
     CX["Codex CLI: codex exec --json (Built)"]
-    CC["Claude Code: claude -p / TS Sidecar (M1/M2)"]
-    CU["Cursor: agent -p / agent acp (M1/M2)"]
+    CC["Claude Code: claude -p stream-json (Built / Sidecar M2)"]
+    CU["Cursor: agent -p stream-json (Built / ACP M2)"]
     NL["Native Loop: Ollama / llama.cpp / MLX-LM (M3)"]
   end
 
@@ -54,8 +54,8 @@ flowchart TD
   DB --> PROJ
   ENG -->|RunSpec| AD
   AD --> CX
-  AD -.-> CC
-  AD -.-> CU
+  AD --> CC
+  AD --> CU
   AD -.-> NL
   CX & CC & CU & NL --> SB
   CX & CC & CU & NL -.-> MCP

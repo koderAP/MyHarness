@@ -35,3 +35,15 @@ func TestWriteDiffComparisonPrintsBothRunMetricsAndFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanFormattingHelpers(t *testing.T) {
+	if got := shortPath("/Users/me/MyHarness/.harness/worktrees/run-abc/internal/store/store.go", ""); got != "internal/store/store.go" {
+		t.Fatalf("shortPath = %q, want internal/store/store.go", got)
+	}
+	if got := cleanShellCmd(`/bin/zsh -lc 'go test ./internal/store'`); got != "go test ./internal/store" {
+		t.Fatalf("cleanShellCmd = %q, want go test ./internal/store", got)
+	}
+	if got := formatCompactTokens(1_015_686); got != "1.02M" {
+		t.Fatalf("formatCompactTokens = %q, want 1.02M", got)
+	}
+}
