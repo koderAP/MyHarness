@@ -16,4 +16,4 @@ fi
 
 exec llama-server -m "$MODEL" \
   -ngl 99 -fa on -c 8192 -ctk q8_0 -ctv q8_0 \
-  --jinja --cache-reuse 256 --host 127.0.0.1 --port "$PORT"
+  --jinja --reasoning-budget 0 --cache-reuse 256 --host 127.0.0.1 --port "$PORT"

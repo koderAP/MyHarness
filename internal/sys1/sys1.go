@@ -96,8 +96,9 @@ type simpleChatReq struct {
 }
 
 type simpleMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role             string `json:"role"`
+	Content          string `json:"content"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type simpleChatResp struct {
@@ -217,5 +218,9 @@ func (c *Client) complete(ctx context.Context, sysPrompt, userContent string, ma
 	if len(parsed.Choices) == 0 {
 		return "", fmt.Errorf("sys1 returned no choices")
 	}
-	return parsed.Choices[0].Message.Content, nil
+	msg := parsed.Choices[0].Message
+	if strings.TrimSpace(msg.Content) != "" {
+		return msg.Content, nil
+	}
+	return msg.ReasoningContent, nil
 }

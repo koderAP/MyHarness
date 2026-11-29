@@ -270,6 +270,18 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 		}
 
 		msg := resp.Choices[0].Message
+		// Defensive fallback: if a local server puts <tool_call>{...}</tool_call> in content
+		// or reasoning_content instead of OpenAI tool_calls, extract them cleanly.
+		if len(msg.ToolCalls) == 0 {
+			if extracted := parseInlineToolCalls(msg.Content + "\n" + msg.ReasoningContent); len(extracted) > 0 {
+				msg.ToolCalls = extracted
+				msg.Content = ""
+				msg.ReasoningContent = ""
+			} else if strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.ReasoningContent) != "" {
+				msg.Content = strings.TrimSpace(msg.ReasoningContent)
+				msg.ReasoningContent = ""
+			}
+		}
 		if strings.TrimSpace(msg.Content) != "" {
 			lastText = msg.Content
 			ev, _ := events.NewEvent(spec.RunID, events.KindMsgFinal, "", fmt.Sprintf("step-%d", step), events.MsgPayload{
@@ -437,6 +449,53 @@ func stripLocalPrefix(model string) string {
 		}
 	}
 	return model
+}
+
+// parseInlineToolCalls extracts Qwen/Hermes-style <tool_call>{"name":...,"arguments":...}</tool_call>
+// blocks when a local inference server returns them in text/reasoning_content instead of tool_calls.
+func parseInlineToolCalls(text string) []ToolCall {
+	const openTag = "<tool_call>"
+	const closeTag = "</tool_call>"
+	var out []ToolCall
+	rem := text
+	idx := 0
+	for {
+		s := strings.Index(rem, openTag)
+		if s < 0 {
+			break
+		}
+		rem = rem[s+len(openTag):]
+		e := strings.Index(rem, closeTag)
+		if e < 0 {
+			break
+		}
+		block := strings.TrimSpace(rem[:e])
+		rem = rem[e+len(closeTag):]
+
+		var raw struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal([]byte(block), &raw); err != nil || raw.Name == "" {
+			continue
+		}
+		argsStr := string(raw.Arguments)
+		// If arguments was a JSON-encoded string, unwrap it.
+		var unwrapped string
+		if json.Unmarshal(raw.Arguments, &unwrapped) == nil && strings.HasPrefix(strings.TrimSpace(unwrapped), "{") {
+			argsStr = unwrapped
+		}
+		idx++
+		out = append(out, ToolCall{
+			ID:   fmt.Sprintf("inline_tc_%d", idx),
+			Type: "function",
+			Function: ToolCallFunction{
+				Name:      raw.Name,
+				Arguments: argsStr,
+			},
+		})
+	}
+	return out
 }
 
 func extractNativePreview(name, rawArgs string) string {
