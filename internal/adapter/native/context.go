@@ -1,6 +1,9 @@
 package native
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ChatMessage is an OpenAI-compatible chat message.
 type ChatMessage struct {
@@ -63,12 +66,27 @@ func MaskObservations(history []ChatMessage, cfg MaskConfig) ([]ChatMessage, int
 		if len(orig) <= cfg.ThresholdChars {
 			continue
 		}
-		placeholder := fmt.Sprintf("[observation masked: %s output (%d chars) — re-run view/search if needed]",
-			out[idx].Name, len(orig))
+		lineCount := strings.Count(orig, "\n") + 1
+		preview := firstLinePreview(orig, 80)
+		placeholder := fmt.Sprintf("[observation masked: %d lines from %s; preview: %s]",
+			lineCount, out[idx].Name, preview)
 		savedChars += len(orig) - len(placeholder)
 		out[idx].Content = placeholder
 	}
 	return out, savedChars
+}
+
+func firstLinePreview(s string, maxLen int) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > maxLen && maxLen > 3 {
+				return line[:maxLen-3] + "..."
+			}
+			return line
+		}
+	}
+	return "(empty)"
 }
 
 // LoopDetector catches small local models getting stuck repeating the exact same tool call.

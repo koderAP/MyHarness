@@ -84,7 +84,7 @@ func usage() {
 
 Usage:
   harness run        --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
-  harness route      --prompt "..." [--local-model ollama/qwen3:4b] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35] [--always-local]
+  harness route      --prompt "..." [--local-model local/myharness-sys1] [--sys1-router] [--acon] [--cheap-model gpt-5-mini] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35]
   harness resume     <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
   harness status     [run_id]
   harness logs       <run_id> [--follow] [--verbose]
@@ -604,11 +604,16 @@ func cmdReproject(dbPath, sockPath string, args []string) error {
 func cmdRoute(ws, dbPath string, args []string) error {
 	fs := flag.NewFlagSet("route", flag.ContinueOnError)
 	prompt := fs.String("prompt", "", "task prompt")
-	localModel := fs.String("local-model", "ollama/qwen3:4b", "System-1 local model ($0)")
-	baseURL := fs.String("base-url", "", "optional OpenAI-compatible base URL for System 1")
-	escalateBackend := fs.String("escalate-backend", "codex", "System-2 backend on failure/escalation")
-	escalateModel := fs.String("escalate-model", "", "optional System-2 model override")
+	localModel := fs.String("local-model", "local/myharness-sys1", "System-1 local model ($0)")
+	baseURL := fs.String("base-url", "", "optional OpenAI-compatible base URL for System 1 (default MYHARNESS_SYS1_BASE_URL or http://127.0.0.1:8080/v1)")
+	cheapBackend := fs.String("cheap-backend", "", "optional middle-tier cheap-api backend (defaults to escalate-backend)")
+	cheapModel := fs.String("cheap-model", "gpt-5-mini", "middle-tier cheap-api model")
+	escalateBackend := fs.String("escalate-backend", "codex", "System-2 frontier backend on failure/escalation")
+	escalateModel := fs.String("escalate-model", "", "optional System-2 frontier model override")
 	verifyCmd := fs.String("verify", "", "optional shell test command to verify System 1 before accepting")
+	maxLocalSteps := fs.Int("max-local-steps", 12, "max System-1 steps before escalating")
+	useSys1Router := fs.Bool("sys1-router", false, "enable MyHarness-Sys1-1.7B-GRPO Task Router pre-hook")
+	useACON := fs.Bool("acon", false, "enable MyHarness-Sys1-1.7B-GRPO ACON Observation Compressor before cloud handoff")
 	maxUSD := fs.Float64("max-usd", 0.35, "hard USD cap across the routed run")
 	maxTokens := fs.Int64("max-tokens", 0, "hard token cap")
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-attempt wall-clock timeout")
@@ -645,16 +650,21 @@ func cmdRoute(ws, dbPath string, args []string) error {
 
 	c := useColor()
 	class := router.Classify(*prompt)
-	fmt.Printf("%s  class=%s  system1=%s  system2=%s  cap=$%.2f\n",
-		paint(c, ansiCyan, "⇄ route "), class, *localModel, *escalateBackend, *maxUSD)
+	fmt.Printf("%s  class=%s  system1=%s  cheap=%s  frontier=%s  sys1-router=%v  acon=%v  cap=$%.2f\n",
+		paint(c, ansiCyan, "⇄ route "), class, *localModel, *cheapModel, *escalateBackend, *useSys1Router, *useACON, *maxUSD)
 
 	res, err := router.Run(context.Background(), engine, *prompt, router.Config{
 		LocalBackend:    "native",
 		LocalModel:      *localModel,
 		LocalBaseURL:    *baseURL,
+		CheapBackend:    *cheapBackend,
+		CheapModel:      *cheapModel,
 		EscalateBackend: *escalateBackend,
 		EscalateModel:   *escalateModel,
 		VerifyCmd:       *verifyCmd,
+		MaxLocalSteps:   *maxLocalSteps,
+		UseSys1Router:   *useSys1Router,
+		UseACON:         *useACON,
 		Permissions:     perm,
 		NoWorktree:      *noWorktree,
 		AlwaysTryLocal:  *alwaysLocal,
@@ -668,7 +678,11 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		return err
 	}
 	if res.Escalated {
-		fmt.Printf("%s  %s\n", paint(c, ansiYellow, "↑ escalated"), res.EscalateWhy)
+		extra := ""
+		if res.ACONCompressed {
+			extra = " [ACON compressed]"
+		}
+		fmt.Printf("%s  %s%s\n", paint(c, ansiYellow, "↑ escalated"), res.EscalateWhy, extra)
 	} else {
 		fmt.Printf("%s  solved locally at $0.0000 (no cloud API call)\n", paint(c, ansiGreen, "✓ system1"))
 	}

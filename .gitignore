@@ -1,6 +1,8 @@
-# Binaries
+# Binaries & local model weights
 /bin/
 /evals/bin/
+/models/
+*.gguf
 /harness
 /harnessd
 *.exe

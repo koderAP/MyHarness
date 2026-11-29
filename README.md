@@ -84,7 +84,7 @@ internal/
 - [x] **M3a:** Native local-model loop (Ollama / llama.cpp Metal / MLX-LM), 5-tool ACI with syntax guardrails, macOS Seatbelt sandbox, deterministic observation masking & output spilling
 - [ ] **M3b:** Tree-sitter repo map & sub-agent child runs
 - [x] **M4 (Eval Wrapper + SFT Export):** Harbor `BaseInstalledAgent` wrapper (`evals/harbor_agent.py`), `Makefile` Terminal-Bench targets, and `harness export-sft` for 1B model distillation
-- [x] **M5a (Cost Router):** `harness route` System-1 (local `$0`) → System-2 (`codex`/`claude`) escalation with `--verify` test oracle and compact structured handoff summaries
+- [x] **M5a (Cost Router + Sys1 1.7B):** Integrated `local/myharness-sys1` (`MyHarness-Sys1-1.7B-GRPO`, 970 MB IQ4_XS), 3-tier `harness route --sys1-router --acon` (local `$0` → `cheap-api` → `frontier`), ACON observation compression, and `scripts/serve-sys1.sh` / `scripts/bench-sys1.sh`
 
 ## License
 

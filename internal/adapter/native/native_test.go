@@ -16,6 +16,7 @@ import (
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/events"
 	"github.com/myharness/harness/internal/sandbox"
+	"github.com/myharness/harness/internal/sys1"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -230,5 +231,100 @@ func TestOutputSpillingAndSeatbeltProfile(t *testing.T) {
 	prof := sandbox.BuildSeatbeltProfile(sandbox.ModeWorkspaceOnly, ws)
 	if !strings.Contains(prof, "(deny file-write*)") || !strings.Contains(prof, "(deny network-outbound)") {
 		t.Fatalf("unexpected seatbelt profile:\n%s", prof)
+	}
+}
+
+func TestSys1PresetToolsMaskingAndConsecutiveFailEscalation(t *testing.T) {
+	ws := t.TempDir()
+	bigFile := filepath.Join(ws, "big.txt")
+	if err := os.WriteFile(bigFile, []byte(strings.Repeat("alpha line content\n", 40)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	step := 0
+	var mu sync.Mutex
+	var sawSys1Masked bool
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			step++
+			cur := step
+			mu.Unlock()
+
+			var req chatRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode req: %v", err)
+			}
+			// Verify exact sys1 preset parameters on every step.
+			if req.Temperature == nil || *req.Temperature != 0.0 {
+				t.Errorf("step %d: expected temperature=0.0, got %v", cur, req.Temperature)
+			}
+			if req.MaxTokens != sys1.DefaultToolMaxTokens {
+				t.Errorf("step %d: expected max_tokens=%d, got %d", cur, sys1.DefaultToolMaxTokens, req.MaxTokens)
+			}
+			if req.Messages[0].Content != sys1.ACISystemPrompt {
+				t.Errorf("step %d: expected exact sys1 ACISystemPrompt", cur)
+			}
+			if len(req.Tools) != 5 {
+				t.Errorf("step %d: expected 5 ACI tools, got %d", cur, len(req.Tools))
+			}
+
+			for _, m := range req.Messages {
+				if m.Role == "tool" && strings.Contains(m.Content, "[observation masked:") && strings.Contains(m.Content, "lines from view; preview:") {
+					sawSys1Masked = true
+				}
+			}
+
+			var reply ChatMessage
+			switch cur {
+			case 1:
+				reply = ChatMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "t1", Type: "function", Function: ToolCallFunction{Name: "view", Arguments: `{"path":"big.txt","start_line":1,"end_line":40}`}}}}
+			case 2:
+				reply = ChatMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "t2", Type: "function", Function: ToolCallFunction{Name: "search", Arguments: `{"pattern":"alpha"}`}}}}
+			case 3:
+				reply = ChatMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "t3", Type: "function", Function: ToolCallFunction{Name: "search", Arguments: `{"pattern":"line"}`}}}}
+			case 4:
+				// Consecutive failure #1 (non-existent file)
+				reply = ChatMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "t4", Type: "function", Function: ToolCallFunction{Name: "view", Arguments: `{"path":"missing1.txt"}`}}}}
+			case 5:
+				// Consecutive failure #2 -> should abort cleanly for router escalation
+				reply = ChatMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "t5", Type: "function", Function: ToolCallFunction{Name: "view", Arguments: `{"path":"missing2.txt"}`}}}}
+			}
+
+			body, _ := json.Marshal(map[string]any{
+				"id": "sys1-test", "model": "myharness-sys1",
+				"choices": []map[string]any{{"index": 0, "message": reply}},
+				"usage":   map[string]any{"prompt_tokens": 500, "completion_tokens": 30},
+			})
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	a := New(cost.DefaultPriceTable())
+	a.BaseURL = "http://mock-sys1/v1"
+	a.HTTPClient = client
+
+	sink := &memorySink{}
+	h, err := a.Start(context.Background(), adapter.RunSpec{
+		RunID:       "run-sys1-test",
+		Workdir:     ws,
+		Prompt:      "Inspect big.txt",
+		Model:       sys1.PresetModel,
+		Permissions: adapter.PermEditWorkspace,
+	}, sink)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	outcome := h.Wait()
+	if outcome.Status != "failed" || !strings.Contains(outcome.Error, "2 consecutive tool failures") {
+		t.Fatalf("expected 2-consecutive-failure abort, got %+v", outcome)
+	}
+	if !sawSys1Masked {
+		t.Fatalf("expected [observation masked: N lines from view; preview: ...] after 2 turns")
 	}
 }

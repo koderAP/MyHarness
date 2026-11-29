@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/store"
+	"github.com/myharness/harness/internal/sys1"
 )
 
 // TaskClass categorizes an incoming prompt for cost-aware tier selection.
@@ -24,14 +26,20 @@ const (
 	ClassMultiFile TaskClass = "multi-file"
 )
 
-// Config controls the System-1 (local $0) -> System-2 (frontier) escalation chain.
+// Config controls the System-1 (local $0) -> cheap-api -> frontier escalation chain.
 type Config struct {
 	LocalBackend    string // default "native"
-	LocalModel      string // default "ollama/qwen3:4b"
-	LocalBaseURL    string // optional HARNESS_LOCAL_BASE_URL override
+	LocalModel      string // default "local/myharness-sys1"
+	LocalBaseURL    string // optional HARNESS_LOCAL_BASE_URL / MYHARNESS_SYS1_BASE_URL override
+	CheapBackend    string // optional middle tier (defaults to EscalateBackend)
+	CheapModel      string // optional cheap-api model (default "gpt-5-mini")
 	EscalateBackend string // default "codex"
-	EscalateModel   string // optional model override for System 2
+	EscalateModel   string // optional model override for System 2 frontier
 	VerifyCmd       string // optional shell command run in worktree to verify System 1 (e.g. "go test ./...")
+	MaxLocalSteps   int    // optional step cap for System 1 before escalating
+	UseSys1Router   bool   // feature flag: classify task via local/myharness-sys1 Task Router
+	UseACON         bool   // feature flag: compress bulky (>4KB) observations via local/myharness-sys1 before cloud handoff
+	Sys1Client      *sys1.Client
 	Permissions     adapter.PermissionProfile
 	Budget          cost.Budget
 	NoWorktree      bool
@@ -40,12 +48,15 @@ type Config struct {
 
 // RouteResult records the full outcome across System 1 and (if triggered) System 2.
 type RouteResult struct {
-	Class        TaskClass         `json:"class"`
-	Escalated    bool              `json:"escalated"`
-	EscalateWhy  string            `json:"escalate_why,omitempty"`
-	LocalRun     *store.RunSummary `json:"local_run,omitempty"`
-	FinalRun     *store.RunSummary `json:"final_run"`
-	TotalCostUSD float64           `json:"total_cost_usd"`
+	Class          TaskClass         `json:"class"`
+	Tier           sys1.Tier         `json:"tier,omitempty"`
+	RouterReason   string            `json:"router_reason,omitempty"`
+	ACONCompressed bool              `json:"acon_compressed,omitempty"`
+	Escalated      bool              `json:"escalated"`
+	EscalateWhy    string            `json:"escalate_why,omitempty"`
+	LocalRun       *store.RunSummary `json:"local_run,omitempty"`
+	FinalRun       *store.RunSummary `json:"final_run"`
+	TotalCostUSD   float64           `json:"total_cost_usd"`
 }
 
 // Classify uses fast zero-token heuristics to bucket a prompt before spending any API call.
@@ -73,31 +84,57 @@ func Classify(prompt string) TaskClass {
 	return ClassSmallEdit
 }
 
-// Run executes the System-1 -> System-2 cost-optimised routing flow.
+// Run executes the System-1 -> cheap-api -> frontier cost-optimised routing flow.
 func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*RouteResult, error) {
 	if cfg.LocalBackend == "" {
 		cfg.LocalBackend = "native"
 	}
 	if cfg.LocalModel == "" {
-		cfg.LocalModel = "ollama/qwen3:4b"
+		cfg.LocalModel = sys1.PresetModel
 	}
 	if cfg.EscalateBackend == "" {
 		cfg.EscalateBackend = "codex"
+	}
+	if cfg.CheapBackend == "" {
+		cfg.CheapBackend = cfg.EscalateBackend
+	}
+	if cfg.CheapModel == "" {
+		cfg.CheapModel = "gpt-5-mini"
 	}
 	if cfg.Permissions == "" {
 		cfg.Permissions = adapter.PermEditWorkspace
 	}
 
-	class := Classify(prompt)
-	res := &RouteResult{Class: class}
+	s1Client := cfg.Sys1Client
+	if s1Client == nil && (cfg.UseSys1Router || cfg.UseACON) {
+		s1Client = sys1.NewClient(cfg.LocalBaseURL)
+	}
 
-	// Skip System 1 only for explicitly heavy multi-file tasks unless AlwaysTryLocal is set.
-	tryLocal := cfg.AlwaysTryLocal || class != ClassMultiFile
+	class := Classify(prompt)
+	res := &RouteResult{Class: class, Tier: sys1.TierLocal}
+	if class == ClassMultiFile {
+		res.Tier = sys1.TierFrontier
+	}
+
+	// Optional System-1 Task Router pre-hook (falls back cleanly to heuristic Classify if unreachable).
+	if cfg.UseSys1Router && s1Client != nil {
+		if dec, err := s1Client.ClassifyTask(ctx, prompt); err == nil {
+			res.Tier = dec.Tier
+			res.RouterReason = dec.Reason
+		}
+	}
+
+	// Skip System 1 only when routed directly to cheap-api or frontier (unless AlwaysTryLocal is set).
+	tryLocal := cfg.AlwaysTryLocal || res.Tier == sys1.TierLocal
+	var rawFailureDetail string
 
 	if tryLocal {
-		var env map[string]string
+		env := make(map[string]string)
 		if cfg.LocalBaseURL != "" {
-			env = map[string]string{"HARNESS_LOCAL_BASE_URL": cfg.LocalBaseURL}
+			env["HARNESS_LOCAL_BASE_URL"] = cfg.LocalBaseURL
+		}
+		if cfg.MaxLocalSteps > 0 {
+			env["HARNESS_MAX_STEPS"] = strconv.Itoa(cfg.MaxLocalSteps)
 		}
 		localRun, err := eng.StartRun(ctx, daemon.StartRunRequest{
 			Backend:     cfg.LocalBackend,
@@ -123,9 +160,11 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 					return res, nil
 				}
 				res.Escalated = true
+				rawFailureDetail = verifyOut
 				res.EscalateWhy = fmt.Sprintf("local verification failed (%s): %s", cfg.VerifyCmd, trimStr(verifyOut, 400))
 			} else {
 				res.Escalated = true
+				rawFailureDetail = localRun.ErrorMsg
 				res.EscalateWhy = fmt.Sprintf("local run ended with status=%s (%s)", localRun.Status, trimStr(localRun.ErrorMsg, 240))
 			}
 		} else {
@@ -138,11 +177,25 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 		}
 	} else {
 		res.Escalated = true
-		res.EscalateWhy = fmt.Sprintf("classified as %s; routed directly to System 2", class)
+		if res.RouterReason != "" {
+			res.EscalateWhy = fmt.Sprintf("sys1 router chose %s (%s)", res.Tier, res.RouterReason)
+		} else {
+			res.EscalateWhy = fmt.Sprintf("classified as %s; routed directly to %s", class, res.Tier)
+		}
+	}
+
+	// Optional ACON Observation Compressor pre-hook: compress bulky (>4KB or spilled) failure output
+	// locally via MyHarness-Sys1-1.7B-GRPO before paying cloud tokens for it.
+	handoffReason := res.EscalateWhy
+	if cfg.UseACON && s1Client != nil && shouldCompressACON(rawFailureDetail) {
+		if compressed, err := s1Client.CompressObservation(ctx, rawFailureDetail); err == nil && compressed != "" {
+			res.ACONCompressed = true
+			handoffReason = "[ACON compressed failure]\n" + compressed
+		}
 	}
 
 	// Build a compact structured handoff (never raw transcripts!) for System 2.
-	handoffPrompt := buildHandoffPrompt(ctx, eng.Store, prompt, res.LocalRun, res.EscalateWhy)
+	handoffPrompt := buildHandoffPrompt(ctx, eng.Store, prompt, res.LocalRun, handoffReason)
 	parentID := ""
 	if res.LocalRun != nil {
 		parentID = res.LocalRun.RunID
@@ -157,10 +210,17 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 		remainingBudget.MaxUSD = rem
 	}
 
+	targetBackend := cfg.EscalateBackend
+	targetModel := cfg.EscalateModel
+	if res.Tier == sys1.TierCheapAPI {
+		targetBackend = cfg.CheapBackend
+		targetModel = cfg.CheapModel
+	}
+
 	finalRun, err := eng.StartRun(ctx, daemon.StartRunRequest{
 		ParentRunID: parentID,
-		Backend:     cfg.EscalateBackend,
-		Model:       cfg.EscalateModel,
+		Backend:     targetBackend,
+		Model:       targetModel,
 		Prompt:      handoffPrompt,
 		Permissions: cfg.Permissions,
 		Budget:      remainingBudget,
@@ -172,6 +232,10 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 	res.FinalRun = finalRun
 	res.TotalCostUSD += finalRun.CostUSD
 	return res, nil
+}
+
+func shouldCompressACON(output string) bool {
+	return len(output) > sys1.ACONThresholdBytes || strings.Contains(output, ".harness/blobs/")
 }
 
 func buildHandoffPrompt(ctx context.Context, st *store.Store, originalPrompt string, localRun *store.RunSummary, reason string) string {

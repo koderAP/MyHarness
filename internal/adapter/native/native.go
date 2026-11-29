@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/myharness/harness/internal/adapter"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/events"
+	"github.com/myharness/harness/internal/sys1"
 )
 
 const defaultSystemPrompt = `You are a concise, disciplined coding agent running inside MyHarness.
@@ -105,6 +107,8 @@ type chatRequest struct {
 	Model           string        `json:"model"`
 	Messages        []ChatMessage `json:"messages"`
 	Tools           []ToolSpec    `json:"tools,omitempty"`
+	Temperature     *float64      `json:"temperature,omitempty"`
+	MaxTokens       int           `json:"max_tokens,omitempty"`
 	Think           *bool         `json:"think,omitempty"`
 	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
 }
@@ -133,7 +137,16 @@ type chatResponse struct {
 }
 
 func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapter.EventSink) adapter.RunOutcome {
+	modelName := spec.Model
+	if modelName == "" {
+		modelName = a.DefaultModel
+	}
+	isSys1 := sys1.IsPreset(modelName)
+
 	baseURL := a.BaseURL
+	if isSys1 && (baseURL == "" || baseURL == "http://127.0.0.1:11434/v1") {
+		baseURL = sys1.ResolveBaseURL("")
+	}
 	if v := spec.Env["HARNESS_LOCAL_BASE_URL"]; v != "" {
 		baseURL = strings.TrimRight(v, "/")
 	}
@@ -142,15 +155,27 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 		apiKey = v
 	}
 
-	modelName := spec.Model
-	if modelName == "" {
-		modelName = a.DefaultModel
-	}
 	// Strip local provider prefix (e.g. "ollama/qwen3:8b" -> "qwen3:8b") for the wire request
 	// while keeping the full modelName for $0 pricing in PriceTable.
 	wireModel := stripLocalPrefix(modelName)
 
 	sysPrompt := defaultSystemPrompt
+	maskCfg := a.Mask
+	var tempPtr *float64
+	maxTokens := 0
+	maxConsecutiveFails := 0
+
+	if isSys1 {
+		sysPrompt = sys1.ACISystemPrompt
+		z := 0.0
+		tempPtr = &z
+		maxTokens = sys1.DefaultToolMaxTokens
+		maskCfg = MaskConfig{
+			KeepRecentToolOutputs: 2,
+			ThresholdChars:        320,
+		}
+		maxConsecutiveFails = 2
+	}
 	if spec.SystemAppend != "" {
 		sysPrompt += "\n\n" + spec.SystemAppend
 	}
@@ -180,20 +205,28 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 	if maxSteps <= 0 {
 		maxSteps = 20
 	}
+	if v := spec.Env["HARNESS_MAX_STEPS"]; v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxSteps = n
+		}
+	}
 
 	var lastText string
+	consecutiveFails := 0
 	for step := 1; step <= maxSteps; step++ {
 		if ctx.Err() != nil {
 			return adapter.RunOutcome{Status: "cancelled", FinalText: lastText, Error: ctx.Err().Error()}
 		}
 
 		// Deterministic observation masking before calling the model (cuts old bulky tool outputs).
-		maskedHistory, _ := MaskObservations(history, a.Mask)
+		maskedHistory, _ := MaskObservations(history, maskCfg)
 
 		resp, rawBody, err := a.callCompletion(ctx, baseURL, apiKey, chatRequest{
 			Model:           wireModel,
 			Messages:        maskedHistory,
 			Tools:           tools,
+			Temperature:     tempPtr,
+			MaxTokens:       maxTokens,
 			Think:           thinkFlag,
 			ReasoningEffort: reasoningEffort,
 		})
@@ -314,6 +347,19 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 					_ = sink.Emit(ev, nil)
 				}
 				return adapter.RunOutcome{Status: "completed", FinalText: final}
+			}
+
+			if res.Status == "failed" {
+				consecutiveFails++
+				if maxConsecutiveFails > 0 && consecutiveFails >= maxConsecutiveFails {
+					return adapter.RunOutcome{
+						Status:    "failed",
+						FinalText: lastText,
+						Error:     fmt.Sprintf("aborted after %d consecutive tool failures (last: %s)", consecutiveFails, res.Output),
+					}
+				}
+			} else {
+				consecutiveFails = 0
 			}
 
 			history = append(history, ChatMessage{

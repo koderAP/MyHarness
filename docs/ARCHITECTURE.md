@@ -19,8 +19,8 @@ flowchart TD
     PRC["Versioned Price Table & Cache Math (Built)"]
     WT["Git Worktree & Hidden-Ref Checkpoints (Built)"]
     POL["Policy Engine & Approvals (M2)"]
-    RTR["System-1 -> System-2 Cost Router: harness route (Built)"]
-    CTX["Context: Observation Masking + Blob Spilling (Built) / Repo Map (M3b)"]
+    RTR["3-Tier Router + Sys1 Pre-Hooks: harness route --sys1-router --acon (Built)"]
+    CTX["Context: Observation Masking + ACON Compressor + Blob Spilling (Built) / Repo Map (M3b)"]
     EXP["SFT Trajectory Exporter: harness export-sft (Built)"]
   end
 
@@ -33,7 +33,7 @@ flowchart TD
     CX["Codex CLI: codex exec --json (Built)"]
     CC["Claude Code: claude -p stream-json (Built / Sidecar M2)"]
     CU["Cursor: agent -p stream-json (Built / ACP M2)"]
-    NL["Native Loop: Ollama / llama.cpp / MLX-LM (Built)"]
+    NL["Native Loop: MyHarness-Sys1-1.7B-GRPO / Ollama / llama.cpp / MLX (Built)"]
   end
 
   subgraph EXT["Shared Tools, Evals & Sandbox"]

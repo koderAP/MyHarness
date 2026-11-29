@@ -1,7 +1,11 @@
 package router
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +15,12 @@ import (
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
 	"github.com/myharness/harness/internal/store"
+	"github.com/myharness/harness/internal/sys1"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type stubAdapter struct {
 	id         string
@@ -109,5 +118,79 @@ func TestRouterLocalSuccessAndEscalation(t *testing.T) {
 	}
 	if !strings.Contains(frontier.lastPrompt, "[MyHarness System-1 -> System-2 Handoff]") {
 		t.Fatalf("expected structured handoff in escalated prompt, got: %s", frontier.lastPrompt)
+	}
+}
+
+func TestRouterSys1PreHooksAndACONCompression(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "harness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Sys1 router returns cheap-api -> routes directly to CheapModel without calling local.
+	localStub := &stubAdapter{id: "native", status: "completed", costUSD: 0}
+	cloudStub := &stubAdapter{id: "codex", status: "completed", costUSD: 0.02}
+	reg := adapter.NewRegistry()
+	reg.Register(localStub)
+	reg.Register(cloudStub)
+	eng := daemon.NewEngine(tmp, st, reg, cost.DefaultPriceTable())
+
+	s1 := sys1.NewClient("http://mock-sys1/v1")
+	s1.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var req struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			reply := `{"tier":"cheap-api","reason":"2-file feature"}`
+			if req.MaxTokens == 150 {
+				reply = "FAIL TestFoo (foo_test.go:12): expected 4 got 3"
+			}
+			body, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": reply}}},
+			})
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	res1, err := Run(ctx, eng, "Add caching flag across 2 files", Config{
+		UseSys1Router:   true,
+		Sys1Client:      s1,
+		CheapBackend:    "codex",
+		CheapModel:      "gpt-5-mini",
+		EscalateBackend: "codex",
+		NoWorktree:      true,
+	})
+	if err != nil {
+		t.Fatalf("Run cheap-api: %v", err)
+	}
+	if res1.Tier != sys1.TierCheapAPI || !res1.Escalated || res1.LocalRun != nil {
+		t.Fatalf("expected direct cheap-api route, got %+v", res1)
+	}
+
+	// 2. Local completes but --verify fails with >4KB log -> ACON compresses before cloud handoff.
+	res2, err := Run(ctx, eng, "Fix unit test", Config{
+		AlwaysTryLocal:  true,
+		UseACON:         true,
+		Sys1Client:      s1,
+		VerifyCmd:       "python3 -c 'print(\"x\"*5000); raise SystemExit(1)'",
+		EscalateBackend: "codex",
+		NoWorktree:      true,
+	})
+	if err != nil {
+		t.Fatalf("Run ACON: %v", err)
+	}
+	if !res2.ACONCompressed {
+		t.Fatalf("expected ACONCompressed=true on >4KB verify failure")
+	}
+	if !strings.Contains(cloudStub.lastPrompt, "[ACON compressed failure]") || !strings.Contains(cloudStub.lastPrompt, "TestFoo") {
+		t.Fatalf("expected ACON compressed output in handoff prompt, got: %s", cloudStub.lastPrompt)
 	}
 }
