@@ -22,8 +22,8 @@ const (
 	// DefaultBaseURL is the default llama-server OpenAI-compatible endpoint.
 	DefaultBaseURL = "http://127.0.0.1:8080/v1"
 
-	// DefaultToolMaxTokens caps tool-call step output for fast, zero-think execution.
-	DefaultToolMaxTokens = 160
+	// DefaultToolMaxTokens gives enough room for both concise tool calls and full submit(summary) JSON without mid-JSON truncation.
+	DefaultToolMaxTokens = 384
 
 	// ACONThresholdBytes triggers ACON observation compression before cloud handoff.
 	ACONThresholdBytes = 4096

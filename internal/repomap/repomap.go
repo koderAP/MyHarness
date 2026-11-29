@@ -13,9 +13,9 @@ import (
 	"strings"
 )
 
-// DefaultMaxChars keeps the repo map compact (~750-850 tokens) so it fits comfortably
-// inside an 8K KV window (e.g. MyHarness-Sys1-1.7B-GRPO) while staying 100% prefix-cached.
-const DefaultMaxChars = 3200
+// DefaultMaxChars keeps the repo map compact (~1,100 tokens) so it covers the full
+// workspace without truncating later packages while still fitting an 8K KV window.
+const DefaultMaxChars = 4800
 
 // FileEntry holds extracted top-level symbols for a single source file.
 type FileEntry struct {
