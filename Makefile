@@ -1,9 +1,16 @@
-.PHONY: build test test-race eval-build-linux eval-tb-smoke eval-private export-sft
+.PHONY: build install test test-race eval-build-linux eval-tb-smoke eval-private export-sft
+
+PREFIX ?= /opt/homebrew/bin
 
 build:
 	mkdir -p bin
 	go build -o bin/harnessd ./cmd/harnessd
 	go build -o bin/harness ./cmd/harness
+
+install: build
+	install -m 755 bin/harness $(PREFIX)/harness
+	install -m 755 bin/harnessd $(PREFIX)/harnessd
+	@echo "Installed harness and harnessd to $(PREFIX) — run 'harness' from any directory."
 
 test:
 	go test -v ./...

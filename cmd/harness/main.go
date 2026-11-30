@@ -31,11 +31,6 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
-	}
-
 	cwd, _ := os.Getwd()
 	ws := os.Getenv("HARNESS_WORKSPACE")
 	if ws == "" {
@@ -44,6 +39,14 @@ func main() {
 	absWS, _ := filepath.Abs(ws)
 	dbPath := filepath.Join(absWS, ".harness", "harness.db")
 	sockPath := filepath.Join(absWS, ".harness", "harnessd.sock")
+
+	if len(os.Args) < 2 {
+		if err := cmdHome(absWS, dbPath, sockPath); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	cmd := os.Args[1]
 	args := os.Args[2:]
@@ -84,6 +87,11 @@ func main() {
 		err = cmdRecover(dbPath)
 	case "undo":
 		err = cmdUndo(absWS, dbPath, args)
+	case "home":
+		err = cmdHome(absWS, dbPath, sockPath)
+	case "version", "-v", "--version":
+		fmt.Printf("MyHarness %s\n", appVersion)
+		return
 	case "help", "-h", "--help":
 		usage()
 		return
