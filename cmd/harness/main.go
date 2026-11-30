@@ -715,7 +715,12 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		paint(c, ansiCyan, "⇄ route "), class, *localModel, *cheapModel, *escalateBackend, *useSys1Router, *useACON, *maxUSD)
 
 	routePrompt := *prompt
-	if *useRepoMap {
+	if *useRepoMap && class != router.ClassQuestion {
+		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
+			routePrompt = rm + "\n\nTask:\n" + routePrompt
+		}
+	} else if *useRepoMap && len(*prompt) > 24 {
+		// Include repo map for real repo questions, skip for trivial greetings like "hi".
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			routePrompt = rm + "\n\nTask:\n" + routePrompt
 		}
@@ -730,10 +735,11 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		EscalateBackend: *escalateBackend,
 		EscalateModel:   *escalateModel,
 		VerifyCmd:       *verifyCmd,
-		MaxLocalSteps:   *maxLocalSteps,
-		UseSys1Router:   *useSys1Router,
-		UseACON:         *useACON,
-		Permissions:     perm,
+		MaxLocalSteps:    *maxLocalSteps,
+		UseSys1Router:    *useSys1Router,
+		UseACON:          *useACON,
+		CheckLocalHealth: true,
+		Permissions:      perm,
 		NoWorktree:      *noWorktree,
 		AlwaysTryLocal:  *alwaysLocal,
 		Budget: cost.Budget{
@@ -753,6 +759,9 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		fmt.Printf("%s  %s%s\n", paint(c, ansiYellow, "↑ escalated"), res.EscalateWhy, extra)
 	} else {
 		fmt.Printf("%s  solved locally at $0.0000 (no cloud API call)\n", paint(c, ansiGreen, "✓ system1"))
+	}
+	if res.FinalRun != nil {
+		printFinalAnswer(st, res.FinalRun.RunID)
 	}
 	printRunDetail(res.FinalRun)
 	return nil

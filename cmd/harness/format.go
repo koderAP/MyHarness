@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -232,6 +233,31 @@ func padRight(s string, n int) string {
 		return s[:n]
 	}
 	return s + strings.Repeat(" ", n-len(s))
+}
+
+// printFinalAnswer prints the assistant's final message from SQLite cleanly above the run stats.
+func printFinalAnswer(st *store.Store, runID string) {
+	if st == nil || runID == "" {
+		return
+	}
+	evs, err := st.ListEvents(context.Background(), runID, 0)
+	if err != nil {
+		return
+	}
+	var last string
+	for _, ev := range evs {
+		if ev.Kind == events.KindMsgFinal {
+			var mp events.MsgPayload
+			if json.Unmarshal(ev.Payload, &mp) == nil && strings.TrimSpace(mp.Text) != "" {
+				last = strings.TrimSpace(mp.Text)
+			}
+		}
+	}
+	if last == "" {
+		return
+	}
+	c := useColor()
+	fmt.Printf("\n%s %s\n", paint(c, ansiBold+ansiBlue, "◆"), last)
 }
 
 func printRunDetail(r *store.RunSummary) {

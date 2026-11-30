@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -37,9 +38,10 @@ type Config struct {
 	EscalateModel   string // optional model override for System 2 frontier
 	VerifyCmd       string // optional shell command run in worktree to verify System 1 (e.g. "go test ./...")
 	MaxLocalSteps   int    // optional step cap for System 1 before escalating
-	UseSys1Router   bool   // feature flag: classify task via local/myharness-sys1 Task Router
-	UseACON         bool   // feature flag: compress bulky (>4KB) observations via local/myharness-sys1 before cloud handoff
-	Sys1Client      *sys1.Client
+	UseSys1Router    bool // feature flag: classify task via local/myharness-sys1 Task Router
+	UseACON          bool // feature flag: compress bulky (>4KB) observations via local/myharness-sys1 before cloud handoff
+	CheckLocalHealth bool // pre-flight /health check to skip wasted local worktree when llama-server is offline
+	Sys1Client       *sys1.Client
 	Permissions     adapter.PermissionProfile
 	Budget          cost.Budget
 	NoWorktree      bool
@@ -63,12 +65,21 @@ type RouteResult struct {
 func Classify(prompt string) TaskClass {
 	p := strings.ToLower(strings.TrimSpace(prompt))
 
+	// Short greetings / conversational prompts are lightweight read-only questions, never code edits.
+	if len(p) <= 24 {
+		for _, g := range []string{"hi", "hello", "hey", "yo", "sup", "thanks", "thank you", "ping", "test"} {
+			if p == g || strings.HasPrefix(p, g+" ") || strings.HasPrefix(p, g+"!") {
+				return ClassQuestion
+			}
+		}
+	}
+
 	for _, kw := range []string{"refactor", "migrate", "redesign", "across all", "multi-file", "entire repo", "architecture"} {
 		if strings.Contains(p, kw) {
 			return ClassMultiFile
 		}
 	}
-	for _, kw := range []string{"explain", "summarize", "what does", "how does", "where is", "list all", "describe"} {
+	for _, kw := range []string{"explain", "summarize", "what does", "how does", "where is", "list all", "describe", "which file", "what is"} {
 		if strings.HasPrefix(p, kw) || strings.Contains(p, " "+kw+" ") {
 			return ClassQuestion
 		}
@@ -126,6 +137,17 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 
 	// Skip System 1 only when routed directly to cheap-api or frontier (unless AlwaysTryLocal is set).
 	tryLocal := cfg.AlwaysTryLocal || res.Tier == sys1.TierLocal
+	// Fast pre-flight check (150ms): if using the real local Sys1 server and it is offline,
+	// skip creating a wasted local worktree and escalate immediately.
+	if tryLocal && cfg.CheckLocalHealth && cfg.LocalBackend == "native" && sys1.IsPreset(cfg.LocalModel) {
+		if !isLocalEndpointUp(sys1.ResolveBaseURL(cfg.LocalBaseURL)) {
+			tryLocal = false
+			res.Escalated = true
+			res.EscalateWhy = "local Sys1 server offline (:8080) — start with ./scripts/serve-sys1.sh for $0 local"
+		}
+	}
+	// Read-only questions don't need git worktree isolation (faster, no leftover branches).
+	noWorktree := cfg.NoWorktree || class == ClassQuestion || cfg.Permissions == adapter.PermReadOnly
 	var rawFailureDetail string
 
 	if tryLocal {
@@ -142,7 +164,7 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 			Prompt:      prompt,
 			Permissions: cfg.Permissions,
 			Budget:      cfg.Budget,
-			NoWorktree:  cfg.NoWorktree,
+			NoWorktree:  noWorktree,
 			Env:         env,
 		}, true)
 		if err == nil && localRun != nil {
@@ -175,7 +197,7 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 				res.EscalateWhy = "local run returned nil summary"
 			}
 		}
-	} else {
+	} else if !res.Escalated {
 		res.Escalated = true
 		if res.RouterReason != "" {
 			res.EscalateWhy = fmt.Sprintf("sys1 router chose %s (%s)", res.Tier, res.RouterReason)
@@ -224,7 +246,7 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 		Prompt:      handoffPrompt,
 		Permissions: cfg.Permissions,
 		Budget:      remainingBudget,
-		NoWorktree:  cfg.NoWorktree,
+		NoWorktree:  noWorktree,
 	}, true)
 	if err != nil {
 		return res, err
@@ -232,6 +254,17 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 	res.FinalRun = finalRun
 	res.TotalCostUSD += finalRun.CostUSD
 	return res, nil
+}
+
+func isLocalEndpointUp(baseURL string) bool {
+	healthURL := strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1") + "/health"
+	client := &http.Client{Timeout: 180 * time.Millisecond}
+	resp, err := client.Get(healthURL)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == 200
 }
 
 func shouldCompressACON(output string) bool {
