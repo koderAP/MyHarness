@@ -3,19 +3,15 @@ name = "laya-router"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Ultra-lightweight Rust System-1 Decision Router (Choice + Noul primitives) for MyHarness"
+description = "Ultra-lightweight Rust System-1 Decision Router (trained INT8 ONNX MiniLM-L6-v2, ~1.5ms, ~22MB) for MyHarness"
 
-# Zero external dependencies by default -> compiles offline in <1s, <8 MB RAM, ~0.03ms latency.
-# To enable full ModernBERT-large INT8 ONNX inference (~200 MB RAM, ~12ms on Apple Silicon CoreML):
-#   1. Export weights: python3 scripts/export-laya-onnx.py --out models/laya-onnx
-#   2. Uncomment [features] & [dependencies] below and run: cargo build --release --features onnx
-#
-# [features]
-# onnx = ["dep:ort", "dep:tokenizers"]
-#
-# [dependencies]
-# ort = { version = "2.0.0-rc.9", optional = true, features = ["coreml"] }
-# tokenizers = { version = "0.21", optional = true, default-features = false, features = ["onig"] }
+[features]
+default = []
+onnx = ["dep:ort", "dep:tokenizers"]
+
+[dependencies]
+ort = { version = "2.0.0-rc.9", optional = true }
+tokenizers = { version = "0.21", optional = true, default-features = false, features = ["fancy-regex"] }
 
 [profile.release]
 lto = true

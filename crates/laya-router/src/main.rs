@@ -9,23 +9,26 @@
 //!   # With exported Laya INT8 ONNX weights (scripts/export-laya-onnx.py):
 //!   cargo run --release --features onnx -- --port 8081 --onnx models/laya-int8.onnx
 
+mod onnx_engine;
+
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
 /// Calibrated output of the System-1 Decision Router (matches Go `router.DecisionResult`).
 #[derive(Debug, Clone, PartialEq)]
-struct Decision {
-    tier: &'static str,       // "local" | "cheap-api" | "frontier"
-    read_only: bool,          // Noul probability >= 0.5
-    effort: &'static str,     // "low" | "medium" | "high"
-    confidence: f64,          // softmax probability of winning tier
-    read_only_prob: f64,      // sigmoid probability of read_only Noul
-    model: &'static str,      // "laya-rust" or "laya-rust-onnx"
-    latency_ms: f64,
+pub struct Decision {
+    pub tier: &'static str,       // "local" | "cheap-api" | "frontier"
+    pub read_only: bool,          // Noul probability >= 0.5
+    pub effort: &'static str,     // "low" | "medium" | "high"
+    pub confidence: f64,          // softmax probability of winning tier
+    pub read_only_prob: f64,      // sigmoid probability of read_only Noul
+    pub model: &'static str,      // "myharness-router-int8" or "laya-rust"
+    pub latency_ms: f64,
 }
 
 impl Decision {
@@ -52,21 +55,58 @@ impl Decision {
     }
 }
 
-/// Fast non-autoregressive System-1 linear/prototype decision head.
-/// Computes calibrated `Choice` (softmax over 3 tiers & 3 effort levels) and `Noul` (sigmoid
-/// for read-only intent) in a single pass with zero heap bloat (~0.03ms).
+/// System-1 Decision Engine: runs the trained INT8 ONNX model (`--features onnx`) when loaded,
+/// falling back cleanly to the built-in zero-dependency prototype head otherwise.
 struct DecisionEngine {
     model_name: &'static str,
+    #[cfg(feature = "onnx")]
+    onnx: Option<onnx_engine::imp::OnnxEngine>,
 }
 
 impl DecisionEngine {
     fn new() -> Self {
         Self {
             model_name: "laya-rust",
+            #[cfg(feature = "onnx")]
+            onnx: None,
         }
     }
 
+    #[cfg(feature = "onnx")]
+    fn from_model_dir(dir: Option<&Path>) -> Self {
+        if let Some(d) = dir {
+            match onnx_engine::imp::OnnxEngine::load(d) {
+                Ok(eng) => {
+                    eprintln!("Loaded trained INT8 ONNX router from {}", d.display());
+                    return Self {
+                        model_name: "myharness-router-int8",
+                        onnx: Some(eng),
+                    };
+                }
+                Err(e) => {
+                    eprintln!("Warning: could not load ONNX router from {}: {} (falling back to heuristic head)", d.display(), e);
+                }
+            }
+        }
+        Self::new()
+    }
+
+    #[cfg(not(feature = "onnx"))]
+    fn from_model_dir(_dir: Option<&Path>) -> Self {
+        Self::new()
+    }
+
     fn predict(&self, prompt: &str, has_attachments: bool) -> Decision {
+        #[cfg(feature = "onnx")]
+        if let Some(ref eng) = self.onnx {
+            if let Ok(d) = eng.predict(prompt, has_attachments) {
+                return d;
+            }
+        }
+        self.predict_fallback(prompt, has_attachments)
+    }
+
+    fn predict_fallback(&self, prompt: &str, has_attachments: bool) -> Decision {
         let t0 = Instant::now();
         let lower = prompt.to_lowercase();
         let words: Vec<&str> = lower
@@ -186,11 +226,11 @@ impl DecisionEngine {
     }
 }
 
-fn sigmoid(x: f64) -> f64 {
+pub fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-fn softmax3(logits: [f64; 3]) -> [f64; 3] {
+pub fn softmax3(logits: [f64; 3]) -> [f64; 3] {
     let max = logits[0].max(logits[1]).max(logits[2]);
     let e0 = (logits[0] - max).exp();
     let e1 = (logits[1] - max).exp();
@@ -199,7 +239,7 @@ fn softmax3(logits: [f64; 3]) -> [f64; 3] {
     [e0 / sum, e1 / sum, e2 / sum]
 }
 
-fn argmax3(vals: [f64; 3]) -> (usize, f64) {
+pub fn argmax3(vals: [f64; 3]) -> (usize, f64) {
     let mut best_i = 0;
     let mut best_v = vals[0];
     for (i, &v) in vals.iter().enumerate().skip(1) {
@@ -338,9 +378,34 @@ fn return_err_stream(s: &TcpStream) -> TcpStream {
     s.try_clone().expect("clone tcp stream")
 }
 
+fn discover_model_dir(cli_override: Option<String>) -> Option<PathBuf> {
+    if let Some(p) = cli_override {
+        return Some(PathBuf::from(p));
+    }
+    if let Ok(p) = env::var("MYHARNESS_ROUTER_MODEL_DIR") {
+        if !p.trim().is_empty() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    let local = PathBuf::from("models/myharness-router");
+    if local.join("router-int8.onnx").exists() {
+        return Some(local);
+    }
+    if let Ok(home) = env::var("HOME") {
+        let global = PathBuf::from(home).join(".harness/models/myharness-router");
+        if global.join("router-int8.onnx").exists() {
+            return Some(global);
+        }
+    }
+    None
+}
+
 fn main() {
     let mut host = String::from("127.0.0.1");
     let mut port: u16 = 8081;
+    let mut model_dir: Option<String> = None;
+    let mut once_prompt: Option<String> = None;
+    let mut once_attachments = false;
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
@@ -354,16 +419,36 @@ fn main() {
                 port = args[i + 1].parse().unwrap_or(8081);
                 i += 2;
             }
+            "--model" if i + 1 < args.len() => {
+                model_dir = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--predict" if i + 1 < args.len() => {
+                once_prompt = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--attachments" => {
+                once_attachments = true;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
 
+    let resolved_dir = discover_model_dir(model_dir);
+    let engine = Arc::new(DecisionEngine::from_model_dir(resolved_dir.as_deref()));
+
+    if let Some(p) = once_prompt {
+        let dec = engine.predict(&p, once_attachments);
+        println!("{}", dec.to_json());
+        return;
+    }
+
     let addr = format!("{}:{}", host, port);
     let listener = TcpListener::bind(&addr).expect("failed to bind laya-router port");
-    let engine = Arc::new(DecisionEngine::new());
     println!(
-        "MyHarness laya-router (Rust) ready on http://{} (POST /route, GET /health)",
-        addr
+        "MyHarness laya-router ({}) ready on http://{} (POST /route, GET /health)",
+        engine.model_name, addr
     );
 
     for stream in listener.incoming().flatten() {
