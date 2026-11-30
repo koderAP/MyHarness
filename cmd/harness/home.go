@@ -48,6 +48,20 @@ func cmdHome(ws, dbPath, sockPath string) error {
 			continue
 		}
 
+		// Accept natural bare REPL commands (exit, quit, clear, help) without requiring a leading '/'.
+		switch strings.ToLower(line) {
+		case "exit", "quit", "q":
+			fmt.Println(paint(c, ansiDim, "Goodbye."))
+			return nil
+		case "clear", "cls":
+			fmt.Print("\033[H\033[2J")
+			renderHomeBanner(ws, dbPath, sockPath, c)
+			continue
+		case "help":
+			printHomeCommands(c)
+			continue
+		}
+
 		if strings.HasPrefix(line, "/") {
 			fields := strings.Fields(line)
 			cmd := strings.ToLower(fields[0])
