@@ -148,6 +148,10 @@ func cmdHome(ws, dbPath, sockPath string) error {
 				if err := cmdRepoMap(ws, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
 				}
+			case "/verify":
+				if err := cmdVerify(ws, rest); err != nil {
+					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
+				}
 			case "/undo":
 				if err := cmdUndo(ws, dbPath, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)

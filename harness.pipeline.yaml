@@ -1,0 +1,11 @@
+name: myharness-ci
+steps:
+  - name: vet
+    run: go vet ./...
+    timeout: 60s
+  - name: test-race
+    run: go test -race ./...
+    timeout: 180s
+  - name: build
+    run: go build -o bin/harness ./cmd/harness && go build -o bin/harnessd ./cmd/harnessd
+    timeout: 90s

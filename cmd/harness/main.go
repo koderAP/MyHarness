@@ -25,6 +25,7 @@ import (
 	"github.com/myharness/harness/internal/events"
 	"github.com/myharness/harness/internal/export"
 	"github.com/myharness/harness/internal/mcp"
+	"github.com/myharness/harness/internal/pipeline"
 	"github.com/myharness/harness/internal/repomap"
 	"github.com/myharness/harness/internal/router"
 	"github.com/myharness/harness/internal/store"
@@ -79,6 +80,8 @@ func main() {
 		err = cmdExportSFT(dbPath, args)
 	case "repomap":
 		err = cmdRepoMap(absWS, args)
+	case "verify":
+		err = cmdVerify(absWS, args)
 	case "mcp":
 		err = cmdMCP(absWS, dbPath)
 	case "acp":
@@ -1098,5 +1101,61 @@ func cmdCredits(dbPath string, args []string) error {
 	}
 	_ = tw.Flush()
 	fmt.Printf("\n  %s\n", paint(c, ansiDim, "Tip: set your known balance with `/credits set <codex|claude|openai> <usd>` to track remaining $ automatically."))
+	return nil
+}
+
+func cmdVerify(ws string, args []string) error {
+	c := useColor()
+	var pl *pipeline.Pipeline
+	var path string
+	var err error
+	if len(args) > 0 && args[0] != "" {
+		path = args[0]
+		pl, err = pipeline.Load(path)
+	} else {
+		pl, path, err = pipeline.Discover(ws)
+	}
+	if err != nil {
+		return err
+	}
+	if pl == nil {
+		return fmt.Errorf("no pipeline file found (create harness.pipeline.yaml or .harness/pipeline.yaml)")
+	}
+
+	fmt.Printf("%s  running pipeline %s (%s, %d step(s))...\n",
+		paint(c, ansiCyan, "▶ verify"), paint(c, ansiBold, pl.Name), shortPath(path, ws), len(pl.Steps))
+
+	res, err := pipeline.Run(context.Background(), ws, pl)
+	if err != nil {
+		return err
+	}
+	for _, s := range res.Steps {
+		icon := paint(c, ansiGreen, "✓")
+		if !s.Passed {
+			if s.AllowedFail {
+				icon = paint(c, ansiYellow, "⚠")
+			} else {
+				icon = paint(c, ansiRed, "✗")
+			}
+		}
+		fmt.Printf("  %s %-18s %s  %s\n",
+			icon,
+			paint(c, ansiBold, s.Name),
+			paint(c, ansiDim, fmt.Sprintf("%dms", s.DurationMs)),
+			paint(c, ansiDim, cleanShellCmd(s.Run)))
+		if !s.Passed && s.Output != "" {
+			lines := strings.Split(s.Output, "\n")
+			if len(lines) > 12 {
+				lines = lines[len(lines)-12:]
+			}
+			for _, l := range lines {
+				fmt.Printf("      %s\n", paint(c, ansiDim, l))
+			}
+		}
+	}
+	if !res.Passed {
+		return fmt.Errorf("pipeline %q failed (%dms)", res.Name, res.DurationMs)
+	}
+	fmt.Printf("  %s pipeline %s passed in %dms\n", paint(c, ansiGreen, "✓"), pl.Name, res.DurationMs)
 	return nil
 }

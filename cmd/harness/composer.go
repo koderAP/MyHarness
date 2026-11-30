@@ -34,6 +34,7 @@ var slashCommands = []slashItem{
 	{Cmd: "/credits", Args: "[set <provider> <$>]", Desc: "show remaining credits, auth status & billing links"},
 	{Cmd: "/diff", Args: "<runA> <runB>", Desc: "compare two runs side-by-side", NeedsArgs: true},
 	{Cmd: "/repomap", Desc: "print compact AST workspace symbol map"},
+	{Cmd: "/verify", Desc: "run declarative harness.pipeline.yaml checks"},
 	{Cmd: "/web", Desc: "launch read-only cost & trace web dashboard"},
 	{Cmd: "/undo", Args: "<run_id>", Desc: "rollback run worktree to last checkpoint", NeedsArgs: true},
 	{Cmd: "/clear", Desc: "clear screen and refresh Home Card"},
