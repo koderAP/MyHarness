@@ -20,6 +20,7 @@ import (
 	"github.com/myharness/harness/internal/adapter/native"
 	"github.com/myharness/harness/internal/attach"
 	"github.com/myharness/harness/internal/cost"
+	"github.com/myharness/harness/internal/credits"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
 	"github.com/myharness/harness/internal/export"
@@ -70,6 +71,8 @@ func main() {
 		err = cmdLogs(dbPath, sockPath, args)
 	case "cost":
 		err = cmdCost(dbPath, sockPath, args)
+	case "credits":
+		err = cmdCredits(dbPath, args)
 	case "diff":
 		err = cmdDiff(dbPath, sockPath, args)
 	case "export-sft":
@@ -1015,5 +1018,85 @@ func cmdUndo(ws, dbPath string, args []string) error {
 		return err
 	}
 	fmt.Printf("Restored %s worktree (%s) to checkpoint %s (seq #%d)\n", runID, run.Workdir, cp.GitSHA[:8], cp.Seq)
+	return nil
+}
+
+
+func cmdCredits(dbPath string, args []string) error {
+	c := useColor()
+	cfgPath := credits.DefaultConfigPath()
+
+	if len(args) >= 1 {
+		switch strings.ToLower(args[0]) {
+		case "set":
+			if len(args) != 3 {
+				return fmt.Errorf("usage: /credits set <provider> <usd>  (e.g. /credits set claude 25.00)")
+			}
+			var usd float64
+			if _, err := fmt.Sscanf(strings.TrimPrefix(args[2], "$"), "%f", &usd); err != nil || usd < 0 {
+				return fmt.Errorf("invalid USD amount %q", args[2])
+			}
+			if err := credits.SetAllowance(cfgPath, args[1], usd); err != nil {
+				return err
+			}
+			fmt.Printf("  %s set %s credit allowance to $%.2f (%s)\n",
+				paint(c, ansiGreen, "✓"), paint(c, ansiBold, strings.ToLower(args[1])), usd, cfgPath)
+			return nil
+		case "clear", "unset", "rm":
+			if len(args) != 2 {
+				return fmt.Errorf("usage: /credits clear <provider>")
+			}
+			if err := credits.ClearAllowance(cfgPath, args[1]); err != nil {
+				return err
+			}
+			fmt.Printf("  %s cleared credit allowance for %s\n", paint(c, ansiGreen, "✓"), strings.ToLower(args[1]))
+			return nil
+		}
+	}
+
+	rows := credits.CheckAll(context.Background(), dbPath, credits.CheckOptions{
+		ConfigPath: cfgPath,
+	})
+
+	fmt.Println()
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n",
+		paint(c, ansiDim, "PROVIDER"),
+		paint(c, ansiDim, "STATUS"),
+		paint(c, ansiDim, "SPENT"),
+		paint(c, ansiDim, "REMAINING / QUOTA"),
+		paint(c, ansiDim, "BILLING PAGE"))
+	for _, r := range rows {
+		stCol := ansiDim
+		dot := "○"
+		switch r.Status {
+		case "online", "logged-in", "live", "key-set":
+			stCol = ansiGreen
+			dot = "●"
+		case "installed":
+			stCol = ansiYellow
+			dot = "◐"
+		}
+		remStr := r.RemainingDisplay()
+		if r.Unlimited || r.LiveRemaining != nil {
+			remStr = paint(c, ansiGreen, remStr)
+		} else if r.HasAllowance {
+			remStr = paint(c, ansiCyan, remStr)
+		} else {
+			remStr = paint(c, ansiDim, remStr)
+		}
+		billing := r.BillingURL
+		if billing == "" {
+			billing = "local ($0)"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t$%.4f\t%s\t%s\n",
+			paint(c, ansiBold, r.Name),
+			paint(c, stCol, dot+" "+r.Status),
+			r.SpentUSD,
+			remStr,
+			paint(c, ansiDim, billing))
+	}
+	_ = tw.Flush()
+	fmt.Printf("\n  %s\n", paint(c, ansiDim, "Tip: set your known balance with `/credits set <codex|claude|openai> <usd>` to track remaining $ automatically."))
 	return nil
 }

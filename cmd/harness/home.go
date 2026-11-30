@@ -136,6 +136,10 @@ func cmdHome(ws, dbPath, sockPath string) error {
 				if err := cmdCost(dbPath, sockPath, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
 				}
+			case "/credits":
+				if err := cmdCredits(dbPath, rest); err != nil {
+					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
+				}
 			case "/diff":
 				if err := cmdDiff(dbPath, sockPath, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
@@ -281,7 +285,7 @@ func printHomeCommands(c bool) {
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/mode code|ask|plan|debug"), paint(c, ansiDim, "switch agent mode"))
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/backend route|native|codex|claude"), paint(c, ansiDim, "switch backend"))
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/budget 0.35"), paint(c, ansiDim, "set hard USD spend cap"))
-	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/resume [last|id]  /new  /worktree on|off  /status  /cost  /web  /quit"), "")
+	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/resume [last|id]  /new  /credits  /cost  /status  /web  /quit"), "")
 }
 
 func currentGitBranch(ws string) string {

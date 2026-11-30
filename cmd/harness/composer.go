@@ -31,6 +31,7 @@ var slashCommands = []slashItem{
 	{Cmd: "/worktree", Args: "on|off", Desc: "toggle isolated git worktree per turn", NeedsArgs: true},
 	{Cmd: "/status", Desc: "list recent runs & costs"},
 	{Cmd: "/cost", Desc: "show per-model spend & prompt-cache savings"},
+	{Cmd: "/credits", Args: "[set <provider> <$>]", Desc: "show remaining credits, auth status & billing links"},
 	{Cmd: "/diff", Args: "<runA> <runB>", Desc: "compare two runs side-by-side", NeedsArgs: true},
 	{Cmd: "/repomap", Desc: "print compact AST workspace symbol map"},
 	{Cmd: "/web", Desc: "launch read-only cost & trace web dashboard"},
