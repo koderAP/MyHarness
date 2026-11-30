@@ -84,8 +84,8 @@ internal/
 - [x] **M2b (Policy + ACP):** Policy engine (`internal/policy`, blocks `.git`/`.env`/`git push`/`sudo`) + `harness acp` stdio agent for Zed and JetBrains
 - [x] **M3a:** Native local-model loop (Ollama / llama.cpp Metal / MLX-LM), 5-tool ACI with syntax guardrails, macOS Seatbelt sandbox, deterministic observation masking & output spilling
 - [x] **M3b (Repo Map):** Zero-CGO AST symbol map (`harness repomap`, `--repomap` flag on `run`/`route`, default ON for `route`)
-- [x] **M4 (Evals + SFT Export):** Harbor `BaseInstalledAgent` wrapper (`evals/harbor_agent.py`), 5-task private repo eval runner (`make eval-private`), and `harness export-sft` for 1B model distillation
-- [x] **M5a (Cost Router + Sys1 1.7B):** Integrated `local/myharness-sys1` (`MyHarness-Sys1-1.7B-GRPO`, 970 MB IQ4_XS), 3-tier `harness route --sys1-router --acon` (local `$0` → `cheap-api` → `frontier`), ACON observation compression, and `scripts/serve-sys1.sh` / `scripts/bench-sys1.sh`
+- [x] **M4 (Evals + Dashboard + SFT Export):** Harbor `BaseInstalledAgent` wrapper (`evals/harbor_agent.py`), 5-task private repo eval runner (`make eval-private`), read-only web cost/trace dashboard (`harness web`), and `harness export-sft` for 1B model distillation
+- [x] **M5 (Cost Router + Best-of-N + Sys1 1.7B):** Integrated `local/myharness-sys1` (`MyHarness-Sys1-1.7B-GRPO`), 3-tier `harness route --sys1-router --acon`, parallel `harness bestof` fan-out picking the cheapest passing worktree, and `scripts/serve-sys1.sh` / `scripts/bench-sys1.sh`
 
 ## License
 

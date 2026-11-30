@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/myharness/harness/internal/repomap"
 	"github.com/myharness/harness/internal/router"
 	"github.com/myharness/harness/internal/store"
+	"github.com/myharness/harness/internal/web"
 )
 
 func main() {
@@ -51,6 +53,10 @@ func main() {
 		err = cmdRun(absWS, dbPath, sockPath, args)
 	case "route":
 		err = cmdRoute(absWS, dbPath, args)
+	case "bestof":
+		err = cmdBestOf(absWS, dbPath, args)
+	case "web":
+		err = cmdWeb(dbPath, args)
 	case "resume":
 		err = cmdResume(absWS, dbPath, sockPath, args)
 	case "status":
@@ -94,6 +100,8 @@ func usage() {
 Usage:
   harness run        --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--repomap] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
   harness route      --prompt "..." [--local-model local/myharness-sys1] [--sys1-router] [--acon] [--repomap] [--cheap-model gpt-5-mini] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35]
+  harness bestof     --prompt "..." --candidates "native:local/myharness-sys1,codex:gpt-5.3-codex" [--verify "go test ./..."] [--max-usd 0.35]
+  harness web        [--addr 127.0.0.1:7777] (read-only cost & event trace dashboard)
   harness resume     <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
   harness status     [run_id]
   harness logs       <run_id> [--follow] [--verbose]
@@ -802,4 +810,102 @@ func cmdACP(ws, dbPath string, args []string) error {
 	defer st.Close()
 	ag := acp.NewAgent(engine, *backend, *model, *maxUSD)
 	return ag.ServeStdio(context.Background(), os.Stdin, os.Stdout)
+}
+
+func cmdBestOf(ws, dbPath string, args []string) error {
+	fs := flag.NewFlagSet("bestof", flag.ContinueOnError)
+	prompt := fs.String("prompt", "", "task prompt")
+	candStr := fs.String("candidates", "native:local/myharness-sys1,codex", "comma-separated backend[:model] candidates")
+	verifyCmd := fs.String("verify", "", "shell test command to verify each candidate worktree")
+	maxUSD := fs.Float64("max-usd", 0.35, "per-candidate hard USD cap")
+	timeout := fs.Duration("timeout", 5*time.Minute, "per-candidate timeout")
+	useRepoMap := fs.Bool("repomap", true, "inject compact AST repo map")
+	noWorktree := fs.Bool("no-worktree", false, "disable worktree isolation (not recommended for parallel writes)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *prompt == "" && fs.NArg() > 0 {
+		*prompt = strings.Join(fs.Args(), " ")
+	}
+	if *prompt == "" {
+		return fmt.Errorf("--prompt is required")
+	}
+
+	cands, err := router.ParseCandidates(*candStr)
+	if err != nil {
+		return err
+	}
+	finalPrompt := *prompt
+	if *useRepoMap {
+		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
+			finalPrompt = rm + "\n\nTask:\n" + finalPrompt
+		}
+	}
+
+	engine, st, err := openEmbedded(ws, dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	fmt.Printf("Running Best-of-%d across %s ...\n", len(cands), *candStr)
+	res, err := router.RunBestOf(context.Background(), engine, finalPrompt, router.BestOfConfig{
+		Candidates: cands,
+		VerifyCmd:  *verifyCmd,
+		NoWorktree: *noWorktree,
+		Budget: cost.Budget{
+			MaxUSD: *maxUSD,
+			WallMs: timeout.Milliseconds(),
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "CANDIDATE\tRUN ID\tSTATUS\tVERIFY\tCOST\tBRANCH")
+	for _, c := range res.Candidates {
+		rid, status, branch := "-", "error", "-"
+		var costUSD float64
+		if c.Run != nil {
+			rid = c.Run.RunID
+			status = c.Run.Status
+			costUSD = c.Run.CostUSD
+			if c.Run.Branch != "" {
+				branch = c.Run.Branch
+			}
+		}
+		vStr := "FAIL"
+		if c.VerifyPassed {
+			vStr = "PASS"
+		}
+		fmt.Fprintf(tw, "%s:%s\t%s\t%s\t%s\t$%.4f\t%s\n",
+			c.Spec.Backend, c.Spec.Model, rid, status, vStr, costUSD, branch)
+	}
+	_ = tw.Flush()
+
+	if res.Winner != nil && res.Winner.Run != nil {
+		fmt.Printf("\nWinner (cheapest passing): %s (%s:%s, $%.4f, branch=%s)\n",
+			res.Winner.Run.RunID, res.Winner.Spec.Backend, res.Winner.Spec.Model,
+			res.Winner.Run.CostUSD, res.Winner.Run.Branch)
+	} else {
+		fmt.Println("\nNo candidate passed verification.")
+	}
+	return nil
+}
+
+func cmdWeb(dbPath string, args []string) error {
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	addr := fs.String("addr", "127.0.0.1:7777", "listen address for read-only web dashboard")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	srv := &web.Server{Store: st}
+	fmt.Printf("MyHarness dashboard listening on http://%s (db: %s)\n", *addr, dbPath)
+	return http.ListenAndServe(*addr, srv.Handler())
 }

@@ -8,7 +8,7 @@
 flowchart TD
   subgraph UX["User & Editor Surfaces"]
     CLI["harness CLI (Built)"]
-    TUI["TUI / Read-Only Trace Viewer (M4)"]
+    TUI["Read-Only Web Cost & Trace Dashboard: harness web (Built)"]
     ED["Editors: Zed / JetBrains via harness acp (Built)"]
   end
 
@@ -19,7 +19,7 @@ flowchart TD
     PRC["Versioned Price Table & Cache Math (Built)"]
     WT["Git Worktree & Hidden-Ref Checkpoints (Built)"]
     POL["Policy Engine: Path & Command Guardrails (Built)"]
-    RTR["3-Tier Router + Sys1 Pre-Hooks: harness route --sys1-router --acon (Built)"]
+    RTR["3-Tier Router + Best-of-N Verifier: harness route / bestof (Built)"]
     CTX["Context: AST Repo Map + Observation Masking + ACON + Blob Spilling (Built)"]
     EXP["SFT Trajectory Exporter: harness export-sft (Built)"]
   end
