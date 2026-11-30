@@ -21,6 +21,7 @@ const appVersion = "v0.1.0"
 // when stdin is a terminal.
 func cmdHome(ws, dbPath, sockPath string) error {
 	c := useColor()
+	ensureLayaRouter()
 	renderHomeBanner(ws, dbPath, sockPath, c)
 
 	fi, err := os.Stdin.Stat()
@@ -140,6 +141,16 @@ func cmdHome(ws, dbPath, sockPath string) error {
 				if err := cmdCredits(dbPath, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
 				}
+			case "/swarm":
+				if len(rest) == 0 {
+					fmt.Println("  usage: /swarm <goal>  (e.g. /swarm Harden error handling in internal/store)")
+				} else if err := cmdSwarm(ws, dbPath, append([]string{"--max-usd", fmt.Sprintf("%.2f", maxUSD*3), "--goal", strings.Join(rest, " ")})); err != nil {
+					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
+				}
+			case "/cache":
+				if err := cmdCache(dbPath, rest); err != nil {
+					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
+				}
 			case "/diff":
 				if err := cmdDiff(dbPath, sockPath, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
@@ -229,6 +240,8 @@ func renderHomeBanner(ws, dbPath, sockPath string, c bool) {
 	sys1Status := paint(c, ansiDim, "○ offline")
 	if checkSys1Online() {
 		sys1Status = paint(c, ansiGreen, "● online :8080")
+	} else if checkLayaOnline() {
+		sys1Status = paint(c, ansiGreen, "● ONNX :8081")
 	}
 
 	var totalRuns, localRuns int
@@ -311,6 +324,40 @@ func checkSys1Online() bool {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode == 200
+}
+
+func checkLayaOnline() bool {
+	client := &http.Client{Timeout: 120 * time.Millisecond}
+	resp, err := client.Get("http://127.0.0.1:8081/health")
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == 200
+}
+
+// ensureLayaRouter auto-spawns the lightweight Rust ONNX router (`laya-router --port 8081`)
+// in the background if installed and not already running, so neural routing works out of the box.
+func ensureLayaRouter() {
+	if checkLayaOnline() {
+		return
+	}
+	bin, err := exec.LookPath("laya-router")
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(bin, "--port", "8081")
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	for i := 0; i < 7; i++ {
+		if checkLayaOnline() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func isValidMode(m string) bool {

@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/myharness/harness/internal/cache"
 )
 
 const (
@@ -106,6 +108,14 @@ func ResolveWithOptions(ctx context.Context, workdir, prompt string, opts Option
 	var blocks []string
 	seen := make(map[string]bool)
 
+	var kvCache *cache.Store
+	if workdir != "" {
+		if st, err := cache.Open(filepath.Join(workdir, ".harness", "harness.db")); err == nil {
+			kvCache = st
+			defer kvCache.Close()
+		}
+	}
+
 	for _, raw := range candidates {
 		absPath, displayPath, ok := resolvePath(workdir, raw)
 		if !ok || seen[absPath] {
@@ -138,7 +148,21 @@ func ResolveWithOptions(ctx context.Context, workdir, prompt string, opts Option
 			}
 
 		case ".pdf":
-			txt, engine, err := ExtractPDF(ctx, absPath, MaxPDFChars, opts)
+			var txt, engine string
+			var err error
+			fileHash, hashErr := cache.HashFile(absPath)
+			if kvCache != nil && hashErr == nil {
+				if val, meta, hit := kvCache.Get(ctx, "ocr_pdf", fileHash); hit && len(val) > 0 {
+					txt = string(val)
+					engine = meta + "+cached"
+				}
+			}
+			if txt == "" {
+				txt, engine, err = ExtractPDF(ctx, absPath, MaxPDFChars, opts)
+				if err == nil && kvCache != nil && hashErr == nil && txt != "" {
+					_ = kvCache.Set(ctx, "ocr_pdf", fileHash, engine, []byte(txt))
+				}
+			}
 			if err != nil {
 				blocks = append(blocks, fmt.Sprintf("<attached_file path=%q type=\"pdf\" error=%q />", displayPath, err.Error()))
 				items = append(items, Item{DisplayPath: displayPath, AbsPath: absPath, Kind: "pdf", Engine: "error"})

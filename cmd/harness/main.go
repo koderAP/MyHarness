@@ -19,6 +19,7 @@ import (
 	"github.com/myharness/harness/internal/adapter/cursor"
 	"github.com/myharness/harness/internal/adapter/native"
 	"github.com/myharness/harness/internal/attach"
+	"github.com/myharness/harness/internal/cache"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/credits"
 	"github.com/myharness/harness/internal/daemon"
@@ -29,6 +30,7 @@ import (
 	"github.com/myharness/harness/internal/repomap"
 	"github.com/myharness/harness/internal/router"
 	"github.com/myharness/harness/internal/store"
+	"github.com/myharness/harness/internal/swarm"
 	"github.com/myharness/harness/internal/web"
 	"github.com/myharness/harness/internal/worktree"
 )
@@ -62,6 +64,10 @@ func main() {
 		err = cmdRoute(absWS, dbPath, args)
 	case "bestof":
 		err = cmdBestOf(absWS, dbPath, args)
+	case "swarm":
+		err = cmdSwarm(absWS, dbPath, args)
+	case "cache":
+		err = cmdCache(dbPath, args)
 	case "web":
 		err = cmdWeb(dbPath, args)
 	case "resume":
@@ -1161,5 +1167,139 @@ func cmdVerify(ws string, args []string) error {
 		return fmt.Errorf("pipeline %q failed (%dms)", res.Name, res.DurationMs)
 	}
 	fmt.Printf("  %s pipeline %s passed in %dms\n", paint(c, ansiGreen, "✓"), pl.Name, res.DurationMs)
+	return nil
+}
+
+func cmdSwarm(ws, dbPath string, args []string) error {
+	fs := flag.NewFlagSet("swarm", flag.ContinueOnError)
+	goal := fs.String("goal", "", "high-level goal for the swarm")
+	tasksRaw := fs.String("tasks", "", "optional ';;'-separated parallel shard tasks (each runs in its own git worktree)")
+	explorerBackend := fs.String("explorer-backend", "codex", "backend for parallel read-only explorers")
+	coderBackend := fs.String("coder-backend", "codex", "backend for isolated writer worker(s)")
+	maxUSD := fs.Float64("max-usd", 1.00, "shared hard USD spend cap across the entire swarm")
+	timeout := fs.Duration("timeout", 5*time.Minute, "per-worker wall-clock timeout")
+	noWorktree := fs.Bool("no-worktree", false, "disable worktree isolation")
+	runPipeline := fs.Bool("verify", true, "auto-run harness.pipeline.yaml on each coder worktree")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *goal == "" && fs.NArg() > 0 {
+		*goal = strings.Join(fs.Args(), " ")
+	}
+	var tasks []string
+	if strings.TrimSpace(*tasksRaw) != "" {
+		for _, t := range strings.Split(*tasksRaw, ";;") {
+			if s := strings.TrimSpace(t); s != "" {
+				tasks = append(tasks, s)
+			}
+		}
+	}
+	if *goal == "" && len(tasks) == 0 {
+		return fmt.Errorf("--goal or --tasks is required")
+	}
+
+	engine, st, err := openEmbedded(ws, dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	c := useColor()
+	modeDesc := "2 parallel explorers → isolated coder + verify"
+	if len(tasks) > 0 {
+		modeDesc = fmt.Sprintf("%d parallel isolated-worktree workers", len(tasks))
+	}
+	fmt.Printf("%s  %s  cap=$%.2f\n", paint(c, ansiCyan, "⬡ swarm "), modeDesc, *maxUSD)
+
+	res, err := swarm.Run(context.Background(), engine, swarm.Config{
+		Goal:            *goal,
+		Tasks:           tasks,
+		ExplorerBackend: *explorerBackend,
+		CoderBackend:    *coderBackend,
+		MaxTotalUSD:     *maxUSD,
+		Timeout:         *timeout,
+		NoWorktree:      *noWorktree,
+		RunPipeline:     *runPipeline,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Println()
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n",
+		paint(c, ansiDim, "WORKER"),
+		paint(c, ansiDim, "ROLE"),
+		paint(c, ansiDim, "STATUS"),
+		paint(c, ansiDim, "COST"),
+		paint(c, ansiDim, "VERIFY"),
+		paint(c, ansiDim, "BRANCH / RUN"))
+	allWorkers := append(append([]swarm.WorkerResult{}, res.Explorers...), res.Workers...)
+	for _, w := range allWorkers {
+		status, branch, verify := "error", "-", "-"
+		var costUSD float64
+		if w.Run != nil {
+			status = w.Run.Status
+			costUSD = w.Run.CostUSD
+			branch = w.Run.Branch
+			if branch == "" {
+				branch = w.Run.RunID
+			}
+		}
+		if w.Role == "coder" && *runPipeline {
+			if w.VerifyPassed {
+				verify = paint(c, ansiGreen, "pass")
+			} else if w.VerifyDetail != "" {
+				verify = paint(c, ansiRed, "fail")
+			}
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t$%.4f\t%s\t%s\n",
+			paint(c, ansiBold, w.Name), w.Role, status, costUSD, verify, branch)
+	}
+	_ = tw.Flush()
+	fmt.Printf("\n  %s total=$%.4f  elapsed=%dms\n", paint(c, ansiDim, "Swarm complete:"), res.TotalCostUSD, res.DurationMs)
+
+	for _, w := range res.Workers {
+		if w.Summary != "" {
+			fmt.Printf("\n%s [%s] %s\n", paint(c, ansiBold+ansiBlue, "◆"), w.Name, w.Summary)
+		}
+	}
+	return nil
+}
+
+func cmdCache(dbPath string, args []string) error {
+	c := useColor()
+	st, err := cache.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	if len(args) > 0 && strings.EqualFold(args[0], "clear") {
+		ns := ""
+		if len(args) > 1 {
+			ns = args[1]
+		}
+		n, err := st.Clear(context.Background(), ns)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("  %s cleared %d SQLite KV cache entries\n", paint(c, ansiGreen, "✓"), n)
+		return nil
+	}
+
+	stats, err := st.Stats(context.Background())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\n  %s  entries=%d  hits=%d  size=%.1f KB\n",
+		paint(c, ansiCyan, "◆ SQLite KV Cache"),
+		stats.TotalEntries,
+		stats.TotalHits,
+		float64(stats.TotalBytes)/1024.0)
+	for ns, cnt := range stats.ByNamespace {
+		fmt.Printf("    %-14s %d entries\n", ns, cnt)
+	}
+	fmt.Printf("  %s\n", paint(c, ansiDim, "Tip: run `/cache clear` to flush cached OCR/PDF and KV slot entries."))
 	return nil
 }
