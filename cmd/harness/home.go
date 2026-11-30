@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"net/http"
@@ -34,19 +33,21 @@ func cmdHome(ws, dbPath, sockPath string) error {
 	mode := "code"
 	backend := "route" // "route" = 3-tier Sys1 -> cheap -> frontier; or "native"|"codex"|"claude"|"cursor"
 	maxUSD := 0.35
+	var history []string
 
-	sc := bufio.NewScanner(os.Stdin)
 	for {
-		badge := fmt.Sprintf("[%s · %s · cap $%.2f]", backend, mode, maxUSD)
-		fmt.Printf("\n%s %s ", paint(c, ansiDim, badge), paint(c, ansiCyan+ansiBold, "❯"))
-		if !sc.Scan() {
-			fmt.Println()
+		fmt.Println()
+		badge := fmt.Sprintf("%s · %s · cap $%.2f", backend, mode, maxUSD)
+		rawLine, ok := readBoxedInput(badge, history, c)
+		if !ok {
+			fmt.Println(paint(c, ansiDim, "Goodbye."))
 			return nil
 		}
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
+		history = append(history, line)
 
 		// Accept natural bare REPL commands (exit, quit, clear, help) without requiring a leading '/'.
 		switch strings.ToLower(line) {
