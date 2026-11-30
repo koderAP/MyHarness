@@ -1,0 +1,32 @@
+{"prompt": "hi", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "hello, what can you do?", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "Explain how BudgetEnforcer works in internal/cost", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "Where is StartRun defined?", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "Summarize README.md in 5 bullet points", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "List all slash commands supported by the CLI", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "What does internal/repomap/repomap.go do?", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "How is the SQLite hash chain computed?", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "What changes should I make to @paper/ieee.pdf before putting it on arXiv?", "has_attachments": true, "tier": "cheap-api", "read_only": true, "effort": "low"}
+{"prompt": "Review @paper/draft.pdf and point out unclear claims in the abstract", "has_attachments": true, "tier": "cheap-api", "read_only": true, "effort": "low"}
+{"prompt": "Read @fig1.png and explain what the latency chart shows", "has_attachments": true, "tier": "cheap-api", "read_only": true, "effort": "low"}
+{"prompt": "Compare run-a and run-b and tell me why token usage spiked", "has_attachments": false, "tier": "cheap-api", "read_only": true, "effort": "low"}
+{"prompt": "Check if our Dockerfile has any obvious security issues", "has_attachments": false, "tier": "cheap-api", "read_only": true, "effort": "low"}
+{"prompt": "Fix the typo in README.md line 14", "has_attachments": false, "tier": "local", "read_only": false, "effort": "low"}
+{"prompt": "Add a docstring comment to ParseRouteDecision in internal/sys1/sys1.go", "has_attachments": false, "tier": "local", "read_only": false, "effort": "low"}
+{"prompt": "Rename DefaultMaxChars to MaxRepoMapChars in internal/repomap/repomap.go", "has_attachments": false, "tier": "local", "read_only": false, "effort": "low"}
+{"prompt": "Add a --version flag to cmd/harness/main.go", "has_attachments": false, "tier": "local", "read_only": false, "effort": "low"}
+{"prompt": "Run go test ./internal/cost and tell me if it passes", "has_attachments": false, "tier": "local", "read_only": true, "effort": "low"}
+{"prompt": "Add a /credits slash command with unit tests and wire it into the REPL", "has_attachments": false, "tier": "cheap-api", "read_only": false, "effort": "medium"}
+{"prompt": "Update codex.go to pass -c model_reasoning_effort and add a unit test", "has_attachments": false, "tier": "cheap-api", "read_only": false, "effort": "medium"}
+{"prompt": "Write a GitHub Actions workflow that runs go vet and go test -race", "has_attachments": false, "tier": "cheap-api", "read_only": false, "effort": "medium"}
+{"prompt": "Add JSON output mode (--json) to harness status and harness cost", "has_attachments": false, "tier": "cheap-api", "read_only": false, "effort": "medium"}
+{"prompt": "Compile paper/ieee.tex into an arXiv submission tarball and verify zero LaTeX errors", "has_attachments": true, "tier": "cheap-api", "read_only": false, "effort": "medium"}
+{"prompt": "Move arxiv-submission.tar.gz to the main folder and rename it to submission.tar.gz", "has_attachments": false, "tier": "local", "read_only": false, "effort": "low"}
+{"prompt": "Implement a pluggable OCR pipeline supporting docling, marker, and ollama glm-ocr", "has_attachments": false, "tier": "cheap-api", "read_only": false, "effort": "medium"}
+{"prompt": "Debug the intermittent data race in daemon/engine.go when cancelling parallel bestof runs", "has_attachments": false, "tier": "frontier", "read_only": false, "effort": "high"}
+{"prompt": "Refactor the entire event store and projection schema across all packages to support multi-tenant workspaces", "has_attachments": false, "tier": "frontier", "read_only": false, "effort": "high"}
+{"prompt": "Design and implement a lock-free work-stealing scheduler with deadlock detection and formal invariants", "has_attachments": false, "tier": "frontier", "read_only": false, "effort": "high"}
+{"prompt": "Audit the entire sandbox, policy engine, and MCP server for privilege escalation and command injection vulnerabilities", "has_attachments": false, "tier": "frontier", "read_only": true, "effort": "high"}
+{"prompt": "Migrate the entire backend from SQLite to PostgreSQL with zero-downtime dual-write migrations and integration tests", "has_attachments": false, "tier": "frontier", "read_only": false, "effort": "high"}
+{"prompt": "Fix the subtle memory corruption bug in our C++ B-tree serializer causing fuzzer mismatches after 10k ops", "has_attachments": false, "tier": "frontier", "read_only": false, "effort": "high"}
+{"prompt": "Redesign the 3-tier router with reinforcement learning feedback from SQLite trajectories and A/B eval harness", "has_attachments": false, "tier": "frontier", "read_only": false, "effort": "high"}
