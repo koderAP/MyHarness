@@ -40,9 +40,11 @@ type Config struct {
 	MaxLocalSteps   int    // optional step cap for System 1 before escalating
 	UseSys1Router    bool // feature flag: classify task via local/myharness-sys1 Task Router
 	UseACON          bool // feature flag: compress bulky (>4KB) observations via local/myharness-sys1 before cloud handoff
-	CheckLocalHealth bool // pre-flight /health check to skip wasted local worktree when llama-server is offline
-	Sys1Client       *sys1.Client
-	Permissions      adapter.PermissionProfile
+	CheckLocalHealth  bool // pre-flight /health check to skip wasted local worktree when llama-server is offline
+	Sys1Client        *sys1.Client
+	DecisionClient    *DecisionClient // optional non-autoregressive System-1 Decision Router (Laya / Rust-Laya / open-jev)
+	DecisionRouterURL string          // optional MYHARNESS_ROUTER_URL override (default http://127.0.0.1:8081)
+	Permissions       adapter.PermissionProfile
 	Budget           cost.Budget
 	Images           []string
 	NoWorktree       bool
@@ -55,6 +57,9 @@ type Config struct {
 type RouteResult struct {
 	Class          TaskClass         `json:"class"`
 	Tier           sys1.Tier         `json:"tier,omitempty"`
+	RouterModel    string            `json:"router_model,omitempty"` // e.g. "laya", "sys1-1.7b", "heuristic"
+	ReadOnly       bool              `json:"read_only,omitempty"`
+	Effort         string            `json:"effort,omitempty"` // low | medium | high
 	RouterReason   string            `json:"router_reason,omitempty"`
 	ACONCompressed bool              `json:"acon_compressed,omitempty"`
 	Escalated      bool              `json:"escalated"`
@@ -125,17 +130,50 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 	}
 
 	class := Classify(prompt)
-	res := &RouteResult{Class: class, Tier: sys1.TierLocal}
+	res := &RouteResult{Class: class, Tier: sys1.TierLocal, RouterModel: "heuristic"}
 	if class == ClassMultiFile {
 		res.Tier = sys1.TierFrontier
+		res.Effort = "high"
+	} else if class == ClassQuestion {
+		res.ReadOnly = true
+		res.Effort = "low"
 	}
 
-	// Optional System-1 Task Router pre-hook (falls back cleanly to heuristic Classify if unreachable).
-	if cfg.UseSys1Router && s1Client != nil {
+	// 1. Primary Model Router: non-autoregressive System-1 Decision Model (Laya / Rust-Laya / open-jev).
+	decClient := cfg.DecisionClient
+	if decClient == nil && cfg.DecisionRouterURL != "" {
+		decClient = NewDecisionClient(cfg.DecisionRouterURL)
+	} else if decClient == nil && cfg.CheckLocalHealth {
+		decClient = NewDecisionClient("")
+	}
+	modelRouted := false
+	if decClient != nil {
+		if dec, err := decClient.Route(ctx, prompt, len(cfg.Images) > 0); err == nil {
+			res.Tier = dec.Tier
+			res.ReadOnly = dec.ReadOnly
+			res.Effort = dec.Effort
+			res.RouterModel = dec.Model
+			if res.RouterModel == "" {
+				res.RouterModel = "laya"
+			}
+			res.RouterReason = dec.Reason
+			modelRouted = true
+		}
+	}
+
+	// 2. Secondary Model Router: generative MyHarness-Sys1-1.7B-GRPO Task Router (if Laya not running).
+	if !modelRouted && cfg.UseSys1Router && s1Client != nil {
 		if dec, err := s1Client.ClassifyTask(ctx, prompt); err == nil {
 			res.Tier = dec.Tier
+			res.RouterModel = "sys1-1.7b"
 			res.RouterReason = dec.Reason
 		}
+	}
+
+	// Apply read-only tightening when the decision model classifies this as a pure query/review.
+	effectivePerm := cfg.Permissions
+	if res.ReadOnly && effectivePerm != adapter.PermReadOnly {
+		effectivePerm = adapter.PermReadOnly
 	}
 
 	// Skip System 1 only when routed directly to cheap-api or frontier (unless AlwaysTryLocal is set).
@@ -236,6 +274,12 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 		remainingBudget.MaxUSD = rem
 	}
 
+	// When local Sys1 is offline on a read-only query or small edit, step to the 8x cheaper
+	// middle tier (e.g. gpt-5-mini) instead of jumping straight to expensive frontier models.
+	if res.Tier == sys1.TierLocal && res.LocalRun == nil && (res.ReadOnly || class == ClassQuestion || class == ClassSmallEdit) && cfg.CheapModel != "" {
+		res.Tier = sys1.TierCheapAPI
+	}
+
 	targetBackend := cfg.EscalateBackend
 	targetModel := cfg.EscalateModel
 	if res.Tier == sys1.TierCheapAPI {
@@ -254,15 +298,16 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 	}
 
 	finalRun, err := eng.StartRun(ctx, daemon.StartRunRequest{
-		ParentRunID:  parentID,
-		Backend:      targetBackend,
-		Model:        targetModel,
-		Prompt:       handoffPrompt,
-		Permissions:  cfg.Permissions,
-		Budget:       remainingBudget,
-		Images:       cfg.Images,
-		NoWorktree:   noWorktree,
-		ResumeHandle: resumeHandle,
+		ParentRunID:     parentID,
+		Backend:         targetBackend,
+		Model:           targetModel,
+		Prompt:          handoffPrompt,
+		Permissions:     effectivePerm,
+		Budget:          remainingBudget,
+		Images:          cfg.Images,
+		NoWorktree:      noWorktree,
+		ResumeHandle:    resumeHandle,
+		ReasoningEffort: res.Effort,
 	}, true)
 	if err != nil {
 		return res, err

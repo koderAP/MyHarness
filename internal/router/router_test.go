@@ -194,3 +194,69 @@ func TestRouterSys1PreHooksAndACONCompression(t *testing.T) {
 		t.Fatalf("expected ACON compressed output in handoff prompt, got: %s", cloudStub.lastPrompt)
 	}
 }
+
+func TestRouterDecisionModelLaya(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "harness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var capturedSpec adapter.RunSpec
+	stub := &captureSpecAdapter{id: "codex", onStart: func(s adapter.RunSpec) { capturedSpec = s }}
+	reg := adapter.NewRegistry()
+	reg.Register(stub)
+	eng := daemon.NewEngine(tmp, st, reg, cost.DefaultPriceTable())
+
+	decClient := &DecisionClient{
+		BaseURL: "http://mock-laya.local",
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				body := `{"tier":"cheap-api","read_only":true,"effort":"low","confidence":0.94,"model":"laya","latency_ms":18.4,"reason":"laya(cheap-api, read_only=true, effort=low, 18ms)"}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		},
+	}
+
+	res, err := Run(ctx, eng, "What changes should I make to paper/ieee.pdf for arXiv?", Config{
+		EscalateBackend: "codex",
+		CheapModel:      "gpt-5-mini",
+		DecisionClient:  decClient,
+		NoWorktree:      true,
+	})
+	if err != nil {
+		t.Fatalf("Run with Laya decision router failed: %v", err)
+	}
+	if res.RouterModel != "laya" || !res.ReadOnly || res.Effort != "low" || res.Tier != sys1.TierCheapAPI {
+		t.Fatalf("unexpected RouteResult: %+v", res)
+	}
+	if capturedSpec.Model != "gpt-5-mini" || capturedSpec.Permissions != adapter.PermReadOnly || capturedSpec.ReasoningEffort != "low" {
+		t.Fatalf("unexpected RunSpec passed to backend: model=%q perm=%q effort=%q", capturedSpec.Model, capturedSpec.Permissions, capturedSpec.ReasoningEffort)
+	}
+}
+
+type captureSpecAdapter struct {
+	id      string
+	onStart func(adapter.RunSpec)
+}
+
+func (c *captureSpecAdapter) ID() string              { return c.id }
+func (c *captureSpecAdapter) Capabilities() adapter.Caps { return adapter.Caps{} }
+func (c *captureSpecAdapter) NormalizeLine(string, string, []byte) ([]events.Event, string, error) {
+	return nil, "", nil
+}
+func (c *captureSpecAdapter) Start(ctx context.Context, spec adapter.RunSpec, sink adapter.EventSink) (adapter.RunHandle, error) {
+	if c.onStart != nil {
+		c.onStart(spec)
+	}
+	done := make(chan adapter.RunOutcome, 1)
+	done <- adapter.RunOutcome{Status: "completed", FinalText: "ok"}
+	close(done)
+	return &stubHandle{done: done}, nil
+}

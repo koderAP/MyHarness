@@ -57,6 +57,9 @@ func (a *Adapter) BuildArgs(spec adapter.RunSpec) []string {
 		if spec.Model != "" {
 			args = append(args, "-m", spec.Model)
 		}
+		if spec.ReasoningEffort != "" {
+			args = append(args, "-c", "model_reasoning_effort="+spec.ReasoningEffort)
+		}
 		for _, img := range spec.Images {
 			if img != "" {
 				args = append(args, "-i", img)
@@ -75,6 +78,9 @@ func (a *Adapter) BuildArgs(spec adapter.RunSpec) []string {
 	}
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
+	}
+	if spec.ReasoningEffort != "" {
+		args = append(args, "-c", "model_reasoning_effort="+spec.ReasoningEffort)
 	}
 	switch spec.Permissions {
 	case adapter.PermReadOnly, "":

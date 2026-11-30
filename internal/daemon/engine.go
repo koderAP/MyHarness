@@ -78,6 +78,7 @@ type StartRunRequest struct {
 	Budget           cost.Budget               `json:"budget"`
 	NoWorktree       bool                      `json:"no_worktree,omitempty"`
 	ResumeHandle     string                    `json:"resume_handle,omitempty"`
+	ReasoningEffort  string                    `json:"reasoning_effort,omitempty"`
 	OutputSchemaPath string                    `json:"output_schema_path,omitempty"`
 	Images           []string                  `json:"images,omitempty"`
 	Env              map[string]string         `json:"env,omitempty"`
@@ -178,6 +179,7 @@ func (e *Engine) StartRun(ctx context.Context, req StartRunRequest, wait bool) (
 		Budget:           req.Budget,
 		Permissions:      perm,
 		ResumeHandle:     req.ResumeHandle,
+		ReasoningEffort:  req.ReasoningEffort,
 		OutputSchemaPath: req.OutputSchemaPath,
 		Images:           req.Images,
 		Env:              req.Env,
