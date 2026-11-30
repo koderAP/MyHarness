@@ -196,6 +196,7 @@ func TestRouterSys1PreHooksAndACONCompression(t *testing.T) {
 }
 
 func TestRouterDecisionModelLaya(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-test")
 	ctx := context.Background()
 	tmp := t.TempDir()
 	st, err := store.Open(filepath.Join(tmp, "harness.db"))

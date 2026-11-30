@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -285,6 +286,14 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 	if res.Tier == sys1.TierCheapAPI {
 		targetBackend = cfg.CheapBackend
 		targetModel = cfg.CheapModel
+		// Codex CLI with ChatGPT OAuth (no OPENAI_API_KEY) does not expose gpt-5-mini;
+		// use Codex's default ChatGPT-eligible model with low reasoning effort instead.
+		if targetBackend == "codex" && targetModel == "gpt-5-mini" && os.Getenv("OPENAI_API_KEY") == "" {
+			targetModel = ""
+			if res.Effort == "" {
+				res.Effort = "low"
+			}
+		}
 	}
 
 	resumeHandle := ""

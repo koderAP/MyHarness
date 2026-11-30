@@ -773,6 +773,10 @@ func cmdRoute(ws, dbPath string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if res.RouterModel != "" && res.RouterModel != "heuristic" {
+		fmt.Printf("%s  model=%s  tier=%s  read_only=%v  effort=%s\n",
+			paint(c, ansiCyan, "◆ router "), res.RouterModel, res.Tier, res.ReadOnly, res.Effort)
+	}
 	if res.Escalated {
 		extra := ""
 		if res.ACONCompressed {

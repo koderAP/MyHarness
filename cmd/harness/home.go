@@ -442,7 +442,7 @@ func (s *replSession) recordLatestTurn(dbPath, prevRunID, userPrompt string) {
 		return
 	}
 	latest := runs[0]
-	if latest.RunID == prevRunID {
+	if latest.RunID == prevRunID || latest.Status != "completed" {
 		return
 	}
 	ans := extractFinalAnswer(st, latest.RunID)
