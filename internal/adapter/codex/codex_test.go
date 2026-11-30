@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/myharness/harness/internal/adapter"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/events"
 )
@@ -70,5 +71,30 @@ func TestCodexGoldenNormalization(t *testing.T) {
 	}
 	if usage.CacheSavingsUSD <= 0 {
 		t.Fatalf("expected positive cache savings, got %.6f", usage.CacheSavingsUSD)
+	}
+}
+
+func TestCodexBuildArgsResumeOrder(t *testing.T) {
+	a := New(nil)
+	args := a.BuildArgs(adapter.RunSpec{
+		ResumeHandle: "01a22b51-f25b-75e1-a0b3-7daf4f9b29d8",
+		Model:        "gpt-5.3-codex",
+		Images:       []string{"/tmp/fig.png"},
+		Prompt:       "move it to main folder",
+	})
+	want := []string{
+		"exec", "resume", "--json", "--skip-git-repo-check", "--all",
+		"-m", "gpt-5.3-codex",
+		"-i", "/tmp/fig.png",
+		"01a22b51-f25b-75e1-a0b3-7daf4f9b29d8",
+		"move it to main folder",
+	}
+	if len(args) != len(want) {
+		t.Fatalf("got args %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("arg[%d] = %q, want %q (all=%v)", i, args[i], want[i], args)
+		}
 	}
 }

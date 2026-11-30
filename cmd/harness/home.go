@@ -109,6 +109,14 @@ func cmdHome(ws, dbPath, sockPath string) error {
 			case "/new", "/reset":
 				sess.Reset()
 				fmt.Printf("  %s started a fresh conversation (context cleared)\n", paint(c, ansiGreen, "✓"))
+			case "/resume":
+				if len(rest) == 0 {
+					printResumableSessions(dbPath, c)
+				} else if msg, err := sess.resumeFromStore(dbPath, rest[0]); err != nil {
+					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
+				} else {
+					fmt.Printf("  %s %s\n", paint(c, ansiGreen, "✓"), msg)
+				}
 			case "/worktree":
 				if len(rest) == 1 && (strings.EqualFold(rest[0], "on") || strings.EqualFold(rest[0], "off")) {
 					sess.UseWorktree = strings.EqualFold(rest[0], "on")
@@ -273,7 +281,7 @@ func printHomeCommands(c bool) {
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/mode code|ask|plan|debug"), paint(c, ansiDim, "switch agent mode"))
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/backend route|native|codex|claude"), paint(c, ansiDim, "switch backend"))
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/budget 0.35"), paint(c, ansiDim, "set hard USD spend cap"))
-	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/new  /worktree on|off  /status  /cost  /diff <a> <b>  /repomap  /web  /quit"), "")
+	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/resume [last|id]  /new  /worktree on|off  /status  /cost  /web  /quit"), "")
 }
 
 func currentGitBranch(ws string) string {
@@ -438,4 +446,100 @@ func (s *replSession) recordLatestTurn(dbPath, prevRunID, userPrompt string) {
 		s.LastBackend = latest.Backend
 		s.ResumeHandle = latest.ResumeHandle
 	}
+}
+
+func printResumableSessions(dbPath string, c bool) {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
+		return
+	}
+	defer st.Close()
+
+	runs, err := st.ListRuns(context.Background(), 12)
+	if err != nil || len(runs) == 0 {
+		fmt.Println("  No previous sessions recorded in this workspace yet.")
+		return
+	}
+	fmt.Printf("  %s\n", paint(c, ansiDim, "Recent sessions (use `/resume last` or `/resume <run_id|uuid>`):"))
+	for _, r := range runs {
+		promptOneLine := strings.ReplaceAll(strings.TrimSpace(r.Prompt), "\n", " ")
+		if idx := strings.LastIndex(promptOneLine, "Task:"); idx >= 0 {
+			promptOneLine = strings.TrimSpace(promptOneLine[idx+5:])
+		}
+		handleTag := paint(c, ansiDim, "(transcript only)")
+		if r.ResumeHandle != "" {
+			short := r.ResumeHandle
+			if len(short) > 12 {
+				short = short[:12] + "…"
+			}
+			handleTag = paint(c, ansiCyan, "resume:"+short)
+		}
+		fmt.Printf("    %s  %-8s  %s  %s\n",
+			paint(c, ansiBold, r.RunID),
+			paint(c, ansiDim, r.Backend),
+			handleTag,
+			truncateVisible(promptOneLine, 48))
+	}
+}
+
+func (s *replSession) resumeFromStore(dbPath, target string) (string, error) {
+	target = strings.TrimSpace(target)
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return "", err
+	}
+	defer st.Close()
+
+	runs, err := st.ListRuns(context.Background(), 100)
+	if err != nil {
+		return "", err
+	}
+
+	var matched *store.RunSummary
+	if strings.EqualFold(target, "last") || strings.EqualFold(target, "latest") {
+		for i := range runs {
+			if runs[i].ResumeHandle != "" {
+				matched = &runs[i]
+				break
+			}
+		}
+		if matched == nil && len(runs) > 0 {
+			matched = &runs[0]
+		}
+	} else {
+		for i := range runs {
+			r := &runs[i]
+			if r.RunID == target || strings.HasPrefix(r.RunID, target) ||
+				(r.ResumeHandle != "" && (r.ResumeHandle == target || strings.HasPrefix(r.ResumeHandle, target))) {
+				matched = r
+				break
+			}
+		}
+	}
+
+	if matched == nil {
+		// Allow resuming an arbitrary Codex/Claude session UUID directly even if not in this repo's SQLite.
+		if len(target) >= 8 && strings.Contains(target, "-") {
+			s.Reset()
+			s.LastBackend = "codex"
+			s.ResumeHandle = target
+			s.Turns = append(s.Turns, replTurn{User: "(resumed external session " + target + ")", Assistant: ""})
+			return fmt.Sprintf("attached to session %s (codex) — next prompt will resume it", target), nil
+		}
+		return "", fmt.Errorf("session %q not found (run `/resume` to list sessions)", target)
+	}
+
+	s.Reset()
+	ans := extractFinalAnswer(st, matched.RunID)
+	s.Turns = append(s.Turns, replTurn{
+		User:      matched.Prompt,
+		Assistant: ans,
+	})
+	if matched.ResumeHandle != "" {
+		s.LastBackend = matched.Backend
+		s.ResumeHandle = matched.ResumeHandle
+		return fmt.Sprintf("resumed %s (%s · %s) — next prompt continues this thread", matched.RunID, matched.Backend, matched.ResumeHandle), nil
+	}
+	return fmt.Sprintf("loaded transcript from %s (%s) — next prompt includes its context", matched.RunID, matched.Backend), nil
 }

@@ -53,10 +53,16 @@ func (a *Adapter) Capabilities() adapter.Caps {
 // BuildArgs constructs the CLI arguments for `codex exec`.
 func (a *Adapter) BuildArgs(spec adapter.RunSpec) []string {
 	if spec.ResumeHandle != "" {
-		args := []string{"exec", "resume", spec.ResumeHandle, "--json"}
+		args := []string{"exec", "resume", "--json", "--skip-git-repo-check", "--all"}
 		if spec.Model != "" {
 			args = append(args, "-m", spec.Model)
 		}
+		for _, img := range spec.Images {
+			if img != "" {
+				args = append(args, "-i", img)
+			}
+		}
+		args = append(args, spec.ResumeHandle)
 		if spec.Prompt != "" {
 			args = append(args, spec.Prompt)
 		}
