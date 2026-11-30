@@ -43,6 +43,7 @@ type RunSpec struct {
 	Permissions      PermissionProfile `json:"permissions"`
 	ResumeHandle     string            `json:"resume_handle,omitempty"`
 	OutputSchemaPath string            `json:"output_schema_path,omitempty"`
+	Images           []string          `json:"images,omitempty"`
 	Env              map[string]string `json:"env,omitempty"`
 }
 

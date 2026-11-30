@@ -18,6 +18,7 @@ import (
 	"github.com/myharness/harness/internal/adapter/codex"
 	"github.com/myharness/harness/internal/adapter/cursor"
 	"github.com/myharness/harness/internal/adapter/native"
+	"github.com/myharness/harness/internal/attach"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
 	"github.com/myharness/harness/internal/events"
@@ -173,7 +174,9 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	if *prompt == "" {
 		return fmt.Errorf("--prompt is required")
 	}
-	finalPrompt := *prompt
+	att := attach.Resolve(context.Background(), ws, *prompt)
+	printAttachedItems(att.Items)
+	finalPrompt := att.Prompt
 	if *useRepoMap {
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			finalPrompt = rm + "\n\nTask:\n" + finalPrompt
@@ -220,6 +223,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 		SystemAppend: sysAppend,
 		Permissions:  perm,
 		NoWorktree:   *noWorktree,
+		Images:       att.Images,
 		Env:          runEnv,
 		Budget: cost.Budget{
 			MaxUSD:    *maxUSD,
@@ -238,6 +242,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 			"prompt":      req.Prompt,
 			"permissions": req.Permissions,
 			"no_worktree": req.NoWorktree,
+			"images":      req.Images,
 			"env":         req.Env,
 			"budget":      req.Budget,
 			"wait":        waitRPC,
@@ -710,11 +715,14 @@ func cmdRoute(ws, dbPath string, args []string) error {
 	defer st.Close()
 
 	c := useColor()
+	att := attach.Resolve(context.Background(), ws, *prompt)
+	printAttachedItems(att.Items)
+
 	class := router.Classify(*prompt)
 	fmt.Printf("%s  class=%s  system1=%s  cheap=%s  frontier=%s  sys1-router=%v  acon=%v  cap=$%.2f\n",
 		paint(c, ansiCyan, "⇄ route "), class, *localModel, *cheapModel, *escalateBackend, *useSys1Router, *useACON, *maxUSD)
 
-	routePrompt := *prompt
+	routePrompt := att.Prompt
 	if *useRepoMap && class != router.ClassQuestion {
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			routePrompt = rm + "\n\nTask:\n" + routePrompt
@@ -741,6 +749,7 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		CheckLocalHealth: true,
 		Permissions:      perm,
 		NoWorktree:      *noWorktree,
+		Images:          att.Images,
 		AlwaysTryLocal:  *alwaysLocal,
 		Budget: cost.Budget{
 			MaxUSD:    *maxUSD,
@@ -877,7 +886,9 @@ func cmdBestOf(ws, dbPath string, args []string) error {
 	if err != nil {
 		return err
 	}
-	finalPrompt := *prompt
+	att := attach.Resolve(context.Background(), ws, *prompt)
+	printAttachedItems(att.Items)
+	finalPrompt := att.Prompt
 	if *useRepoMap {
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			finalPrompt = rm + "\n\nTask:\n" + finalPrompt

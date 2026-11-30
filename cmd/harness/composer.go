@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -49,14 +52,113 @@ func filterSlashCommands(input string) []slashItem {
 	return out
 }
 
+// listWorkspaceFiles returns sorted relative file paths for live `@file` autocomplete.
+func listWorkspaceFiles(ws string) []string {
+	var files []string
+	_ = filepath.WalkDir(ws, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".harness", "node_modules", "vendor", "bin", "models", "dist", "build", "__pycache__":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(ws, path)
+		if err == nil {
+			files = append(files, filepath.ToSlash(rel))
+		}
+		if len(files) >= 2000 {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	sort.Strings(files)
+	return files
+}
+
+// extractAtToken returns the active `@query` mention immediately before cursor (if any).
+func extractAtToken(buf []rune, cursor int) (startIdx int, query string, ok bool) {
+	if cursor > len(buf) {
+		cursor = len(buf)
+	}
+	i := cursor - 1
+	for i >= 0 {
+		r := buf[i]
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return 0, "", false
+		}
+		if r == '@' {
+			// Ignore email addresses (alphanumeric immediately before '@').
+			if i > 0 {
+				prev := buf[i-1]
+				if prev != ' ' && prev != '\t' && prev != '\n' && prev != '(' && prev != '[' && prev != '"' && prev != '\'' {
+					return 0, "", false
+				}
+			}
+			return i, string(buf[i+1 : cursor]), true
+		}
+		i--
+	}
+	return 0, "", false
+}
+
+// filterFileMentions ranks workspace files matching query (basename prefix -> basename contains -> path contains).
+func filterFileMentions(files []string, query string, max int) []string {
+	if max <= 0 {
+		max = 8
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		if len(files) > max {
+			return files[:max]
+		}
+		return files
+	}
+	var tier1, tier2, tier3 []string
+	for _, f := range files {
+		lf := strings.ToLower(f)
+		base := strings.ToLower(filepath.Base(f))
+		switch {
+		case strings.HasPrefix(base, q):
+			tier1 = append(tier1, f)
+		case strings.Contains(base, q):
+			tier2 = append(tier2, f)
+		case strings.Contains(lf, q):
+			tier3 = append(tier3, f)
+		}
+	}
+	all := append(append(tier1, tier2...), tier3...)
+	if len(all) > max {
+		return all[:max]
+	}
+	return all
+}
+
+func fileKindBadge(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".pdf":
+		return "pdf "
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return "img "
+	case ".md", ".txt", ".tex":
+		return "doc "
+	default:
+		return "file"
+	}
+}
+
 // readBoxedInput renders a rounded boxed input composer with:
 //   - live `/` slash-command autocomplete dropdown (Up/Down/Tab/Enter)
+//   - live `@file` fuzzy workspace file autocomplete dropdown (code, PDFs, images)
 //   - true terminal bracketed paste (\x1b[?2004h) for arbitrary multi-line copy-paste
 //   - cursor editing (Left/Right/Home/End/Backspace/Delete/Ctrl+U/Ctrl+J newline)
-//   - command history navigation (Up/Down when slash menu is closed)
+//   - command history navigation (Up/Down when dropdown is closed)
 //
 // Returns (text, ok). ok=false signals EOF or Ctrl+C exit.
-func readBoxedInput(badge string, history []string, color bool) (string, bool) {
+func readBoxedInput(ws, badge string, history []string, color bool) (string, bool) {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		sc := bufio.NewScanner(os.Stdin)
@@ -89,6 +191,7 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 	histIdx := len(history)
 	savedDraft := ""
 	inPaste := false
+	wsFiles := listWorkspaceFiles(ws)
 
 	// Track rendered box geometry for clean in-place redraws.
 	prevCursorRow := 0
@@ -171,12 +274,12 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 		}
 
 		// Bottom border with subtle shortcut hint
-		hint := " / commands · Tab complete · Enter send · Ctrl+J newline · Ctrl+C exit "
+		hint := " / commands · @ files · Tab complete · Enter send · Ctrl+C exit "
 		if len(lines) > 1 {
 			hint = fmt.Sprintf(" %d lines · Enter send · Ctrl+U clear · Ctrl+C exit ", len(strings.Split(text, "\n")))
 		}
 		if visibleLen(hint) > bw-4 {
-			hint = " / commands · Enter send · Ctrl+C exit "
+			hint = " / commands · @ files · Enter send · Ctrl+C exit "
 		}
 		bfill := bw - 2 - 1 - visibleLen(hint)
 		if bfill < 1 {
@@ -184,11 +287,10 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 		}
 		sb.WriteString(bdr("╰─") + paint(color, ansiDim, hint) + bdr(strings.Repeat("─", bfill)+"╯"))
 
-		// Slash-command autocomplete dropdown (shown live below the box while typing `/...`)
+		// Live autocomplete dropdown: `/` slash commands OR `@file` mentions
 		menuLines := 0
 		if !final {
-			matches := filterSlashCommands(text)
-			if len(matches) > 0 {
+			if matches := filterSlashCommands(text); len(matches) > 0 {
 				if menuIdx >= len(matches) {
 					menuIdx = len(matches) - 1
 				}
@@ -206,6 +308,26 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 						sb.WriteString("  " + paint(color, ansiBold+ansiCyan, "▸ "+padRight(cmdLabel, 34)) + " " + paint(color, ansiBold, it.Desc))
 					} else {
 						sb.WriteString("    " + paint(color, ansiDim, padRight(cmdLabel, 34)) + " " + paint(color, ansiDim, it.Desc))
+					}
+				}
+			} else if _, q, ok := extractAtToken(buf, cursor); ok {
+				fMatches := filterFileMentions(wsFiles, q, 8)
+				if len(fMatches) > 0 {
+					if menuIdx >= len(fMatches) {
+						menuIdx = len(fMatches) - 1
+					}
+					if menuIdx < 0 {
+						menuIdx = 0
+					}
+					for i, f := range fMatches {
+						sb.WriteString("\r\n")
+						menuLines++
+						tag := fileKindBadge(f)
+						if i == menuIdx {
+							sb.WriteString("  " + paint(color, ansiBold+ansiCyan, "▸ @"+f) + "  " + paint(color, ansiGreen, "["+strings.TrimSpace(tag)+"]"))
+						} else {
+							sb.WriteString("    " + paint(color, ansiDim, "@"+f+"  ["+strings.TrimSpace(tag)+"]"))
+						}
 					}
 				}
 			}
@@ -293,10 +415,19 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 					continue
 				}
 				matches := filterSlashCommands(string(buf))
+				_, atQ, atOK := extractAtToken(buf, cursor)
+				var fMatches []string
+				if len(matches) == 0 && atOK {
+					fMatches = filterFileMentions(wsFiles, atQ, 8)
+				}
+				menuLen := len(matches)
+				if menuLen == 0 {
+					menuLen = len(fMatches)
+				}
 				switch seq {
 				case "A": // Up arrow
-					if len(matches) > 0 {
-						menuIdx = (menuIdx - 1 + len(matches)) % len(matches)
+					if menuLen > 0 {
+						menuIdx = (menuIdx - 1 + menuLen) % menuLen
 					} else if len(history) > 0 && histIdx > 0 {
 						if histIdx == len(history) {
 							savedDraft = string(buf)
@@ -306,8 +437,8 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 						cursor = len(buf)
 					}
 				case "B": // Down arrow
-					if len(matches) > 0 {
-						menuIdx = (menuIdx + 1) % len(matches)
+					if menuLen > 0 {
+						menuIdx = (menuIdx + 1) % menuLen
 					} else if histIdx < len(history) {
 						histIdx++
 						if histIdx == len(history) {
@@ -385,9 +516,8 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 		case 10: // Ctrl+J -> insert newline
 			buf = insertRune(buf, cursor, '\n')
 			cursor++
-		case 9: // Tab -> autocomplete selected slash command
-			matches := filterSlashCommands(string(buf))
-			if len(matches) > 0 {
+		case 9: // Tab -> autocomplete selected slash command OR @file mention
+			if matches := filterSlashCommands(string(buf)); len(matches) > 0 {
 				sel := matches[menuIdx%len(matches)]
 				fill := sel.Cmd
 				if sel.NeedsArgs {
@@ -396,10 +526,17 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 				buf = []rune(fill)
 				cursor = len(buf)
 				menuIdx = 0
+			} else if atStart, atQ, atOK := extractAtToken(buf, cursor); atOK {
+				if fMatches := filterFileMentions(wsFiles, atQ, 8); len(fMatches) > 0 {
+					sel := fMatches[menuIdx%len(fMatches)]
+					rep := []rune("@" + sel + " ")
+					buf = append(append([]rune{}, buf[:atStart]...), append(rep, buf[cursor:]...)...)
+					cursor = atStart + len(rep)
+					menuIdx = 0
+				}
 			}
 		case 13: // Enter
-			matches := filterSlashCommands(string(buf))
-			if len(matches) > 0 {
+			if matches := filterSlashCommands(string(buf)); len(matches) > 0 {
 				sel := matches[menuIdx%len(matches)]
 				if sel.NeedsArgs && string(buf) != sel.Cmd {
 					// Autocomplete command + space so user can enter the argument
@@ -411,6 +548,19 @@ func readBoxedInput(badge string, history []string, color bool) (string, bool) {
 				}
 				buf = []rune(sel.Cmd)
 				cursor = len(buf)
+			} else if atStart, atQ, atOK := extractAtToken(buf, cursor); atOK {
+				if fMatches := filterFileMentions(wsFiles, atQ, 8); len(fMatches) > 0 {
+					sel := fMatches[menuIdx%len(fMatches)]
+					// If user hasn't already completed the exact path, insert `@path ` and stay in composer!
+					if atQ != sel {
+						rep := []rune("@" + sel + " ")
+						buf = append(append([]rune{}, buf[:atStart]...), append(rep, buf[cursor:]...)...)
+						cursor = atStart + len(rep)
+						menuIdx = 0
+						redraw(false)
+						continue
+					}
+				}
 			}
 			redraw(true)
 			return string(buf), true

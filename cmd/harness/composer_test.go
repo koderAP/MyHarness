@@ -35,3 +35,22 @@ func TestCursorLineColAndInsertRune(t *testing.T) {
 		t.Fatalf("cursorLineCol(3) = (%d,%d), want (0,3)", l0, c0)
 	}
 }
+
+func TestAtFileAutocomplete(t *testing.T) {
+	buf := []rune("Review @paper/ie")
+	start, q, ok := extractAtToken(buf, len(buf))
+	if !ok || start != 7 || q != "paper/ie" {
+		t.Fatalf("extractAtToken = (%d, %q, %v)", start, q, ok)
+	}
+	// Email address must not trigger @file dropdown.
+	email := []rune("mail foo@bar")
+	if _, _, ok := extractAtToken(email, len(email)); ok {
+		t.Fatalf("expected email to not trigger @file menu")
+	}
+
+	files := []string{"README.md", "paper/ieee.pdf", "paper/fig1.png", "src/main.go"}
+	got := filterFileMentions(files, "ieee", 8)
+	if len(got) != 1 || got[0] != "paper/ieee.pdf" {
+		t.Fatalf("filterFileMentions = %v, want [paper/ieee.pdf]", got)
+	}
+}

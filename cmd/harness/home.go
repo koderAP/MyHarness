@@ -38,7 +38,7 @@ func cmdHome(ws, dbPath, sockPath string) error {
 	for {
 		fmt.Println()
 		badge := fmt.Sprintf("%s · %s · cap $%.2f", backend, mode, maxUSD)
-		rawLine, ok := readBoxedInput(badge, history, c)
+		rawLine, ok := readBoxedInput(ws, badge, history, c)
 		if !ok {
 			fmt.Println(paint(c, ansiDim, "Goodbye."))
 			return nil

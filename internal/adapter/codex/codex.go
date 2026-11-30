@@ -83,6 +83,11 @@ func (a *Adapter) BuildArgs(spec adapter.RunSpec) []string {
 	if spec.OutputSchemaPath != "" {
 		args = append(args, "--output-schema", spec.OutputSchemaPath)
 	}
+	for _, img := range spec.Images {
+		if img != "" {
+			args = append(args, "-i", img)
+		}
+	}
 	prompt := spec.Prompt
 	if spec.SystemAppend != "" {
 		prompt = spec.SystemAppend + "\n\n" + prompt

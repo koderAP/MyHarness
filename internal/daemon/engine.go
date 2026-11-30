@@ -78,6 +78,7 @@ type StartRunRequest struct {
 	Budget           cost.Budget               `json:"budget"`
 	NoWorktree       bool                      `json:"no_worktree,omitempty"`
 	OutputSchemaPath string                    `json:"output_schema_path,omitempty"`
+	Images           []string                  `json:"images,omitempty"`
 	Env              map[string]string         `json:"env,omitempty"`
 }
 
@@ -176,6 +177,7 @@ func (e *Engine) StartRun(ctx context.Context, req StartRunRequest, wait bool) (
 		Budget:           req.Budget,
 		Permissions:      perm,
 		OutputSchemaPath: req.OutputSchemaPath,
+		Images:           req.Images,
 		Env:              req.Env,
 	}
 

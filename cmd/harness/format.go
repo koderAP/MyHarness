@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/myharness/harness/internal/attach"
 	"github.com/myharness/harness/internal/events"
 	"github.com/myharness/harness/internal/store"
 )
@@ -258,6 +259,33 @@ func printFinalAnswer(st *store.Store, runID string) {
 	}
 	c := useColor()
 	fmt.Printf("\n%s %s\n", paint(c, ansiBold+ansiBlue, "◆"), last)
+}
+
+func printAttachedItems(items []attach.Item) {
+	if len(items) == 0 {
+		return
+	}
+	c := useColor()
+	var parts []string
+	usedBasicPDF := false
+	for _, it := range items {
+		desc := it.Kind
+		if it.Engine != "" && it.Engine != "native" {
+			desc += " via " + it.Engine
+		}
+		if it.Engine == "pdftotext" {
+			usedBasicPDF = true
+		}
+		if it.Chars > 0 {
+			parts = append(parts, fmt.Sprintf("@%s (%s, %s chars)", it.DisplayPath, desc, formatCompactTokens(int64(it.Chars))))
+		} else {
+			parts = append(parts, fmt.Sprintf("@%s (%s)", it.DisplayPath, desc))
+		}
+	}
+	fmt.Printf("%s  %s\n", paint(c, ansiGreen, "📎 attached"), strings.Join(parts, ", "))
+	if usedBasicPDF {
+		fmt.Printf("  %s\n", paint(c, ansiDim, "tip: install `uv tool install docling` or `ollama pull glm-ocr` for SOTA layout/table/formula OCR"))
+	}
 }
 
 func printRunDetail(r *store.RunSummary) {

@@ -42,10 +42,11 @@ type Config struct {
 	UseACON          bool // feature flag: compress bulky (>4KB) observations via local/myharness-sys1 before cloud handoff
 	CheckLocalHealth bool // pre-flight /health check to skip wasted local worktree when llama-server is offline
 	Sys1Client       *sys1.Client
-	Permissions     adapter.PermissionProfile
-	Budget          cost.Budget
-	NoWorktree      bool
-	AlwaysTryLocal  bool // if true, even multi-file tasks try System 1 first
+	Permissions      adapter.PermissionProfile
+	Budget           cost.Budget
+	Images           []string
+	NoWorktree       bool
+	AlwaysTryLocal   bool // if true, even multi-file tasks try System 1 first
 }
 
 // RouteResult records the full outcome across System 1 and (if triggered) System 2.
@@ -164,6 +165,7 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 			Prompt:      prompt,
 			Permissions: cfg.Permissions,
 			Budget:      cfg.Budget,
+			Images:      cfg.Images,
 			NoWorktree:  noWorktree,
 			Env:         env,
 		}, true)
@@ -246,6 +248,7 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 		Prompt:      handoffPrompt,
 		Permissions: cfg.Permissions,
 		Budget:      remainingBudget,
+		Images:      cfg.Images,
 		NoWorktree:  noWorktree,
 	}, true)
 	if err != nil {
