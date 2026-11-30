@@ -162,6 +162,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	timeout := fs.Duration("timeout", 0, "wall-clock timeout (e.g. 10m)")
 	sandbox := fs.String("sandbox", "workspace-write", "permission profile: read-only | workspace-write | full")
 	noWorktree := fs.Bool("no-worktree", false, "run directly in workspace instead of an isolated git worktree")
+	resumeHandle := fs.String("resume-handle", "", "optional backend session handle to continue an existing thread")
 	useRepoMap := fs.Bool("repomap", false, "inject a compact workspace symbol map (~800 tokens) to avoid blind search turns")
 	detach := fs.Bool("detach", false, "return immediately when running against harnessd")
 	quiet := fs.Bool("quiet", false, "suppress live event stream and print only the final summary")
@@ -177,7 +178,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	att := attach.Resolve(context.Background(), ws, *prompt)
 	printAttachedItems(att.Items)
 	finalPrompt := att.Prompt
-	if *useRepoMap {
+	if *useRepoMap && *resumeHandle == "" {
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			finalPrompt = rm + "\n\nTask:\n" + finalPrompt
 		}
@@ -223,6 +224,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 		SystemAppend: sysAppend,
 		Permissions:  perm,
 		NoWorktree:   *noWorktree,
+		ResumeHandle: *resumeHandle,
 		Images:       att.Images,
 		Env:          runEnv,
 		Budget: cost.Budget{
@@ -237,15 +239,16 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 		var out store.RunSummary
 		waitRPC := *quiet && !*detach
 		err := daemon.Call(sockPath, "run.start", map[string]any{
-			"backend":     req.Backend,
-			"model":       req.Model,
-			"prompt":      req.Prompt,
-			"permissions": req.Permissions,
-			"no_worktree": req.NoWorktree,
-			"images":      req.Images,
-			"env":         req.Env,
-			"budget":      req.Budget,
-			"wait":        waitRPC,
+			"backend":       req.Backend,
+			"model":         req.Model,
+			"prompt":        req.Prompt,
+			"permissions":   req.Permissions,
+			"no_worktree":   req.NoWorktree,
+			"resume_handle": req.ResumeHandle,
+			"images":        req.Images,
+			"env":           req.Env,
+			"budget":        req.Budget,
+			"wait":          waitRPC,
 		}, &out)
 		if err != nil {
 			return err
@@ -685,6 +688,8 @@ func cmdRoute(ws, dbPath string, args []string) error {
 	timeout := fs.Duration("timeout", 5*time.Minute, "per-attempt wall-clock timeout")
 	sandboxMode := fs.String("sandbox", "workspace-write", "permission profile: read-only | workspace-write | full")
 	noWorktree := fs.Bool("no-worktree", false, "run directly in workspace")
+	resumeHandle := fs.String("resume-handle", "", "optional backend session handle to continue an existing thread")
+	resumeBackend := fs.String("resume-backend", "", "backend that owns --resume-handle")
 	alwaysLocal := fs.Bool("always-local", false, "always try System 1 first even on multi-file tasks")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -723,11 +728,11 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		paint(c, ansiCyan, "⇄ route "), class, *localModel, *cheapModel, *escalateBackend, *useSys1Router, *useACON, *maxUSD)
 
 	routePrompt := att.Prompt
-	if *useRepoMap && class != router.ClassQuestion {
+	if *useRepoMap && *resumeHandle == "" && class != router.ClassQuestion {
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			routePrompt = rm + "\n\nTask:\n" + routePrompt
 		}
-	} else if *useRepoMap && len(*prompt) > 24 {
+	} else if *useRepoMap && *resumeHandle == "" && len(*prompt) > 24 {
 		// Include repo map for real repo questions, skip for trivial greetings like "hi".
 		if rm, err := repomap.Generate(ws, repomap.DefaultMaxChars); err == nil && rm != "" {
 			routePrompt = rm + "\n\nTask:\n" + routePrompt
@@ -749,6 +754,8 @@ func cmdRoute(ws, dbPath string, args []string) error {
 		CheckLocalHealth: true,
 		Permissions:      perm,
 		NoWorktree:      *noWorktree,
+		ResumeHandle:    *resumeHandle,
+		ResumeBackend:   *resumeBackend,
 		Images:          att.Images,
 		AlwaysTryLocal:  *alwaysLocal,
 		Budget: cost.Budget{

@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestFilterSlashCommands(t *testing.T) {
 	all := filterSlashCommands("/")
@@ -52,5 +55,27 @@ func TestAtFileAutocomplete(t *testing.T) {
 	got := filterFileMentions(files, "ieee", 8)
 	if len(got) != 1 || got[0] != "paper/ieee.pdf" {
 		t.Fatalf("filterFileMentions = %v, want [paper/ieee.pdf]", got)
+	}
+}
+
+func TestREPLSessionHistoryAndReset(t *testing.T) {
+	sess := &replSession{}
+	if sess.UseWorktree {
+		t.Fatalf("interactive REPL should default to live workspace (UseWorktree=false)")
+	}
+	sess.Turns = append(sess.Turns, replTurn{
+		User:      "Prepare arxiv-submission.tar.gz from paper/ieee.tex",
+		Assistant: "Created paper/arxiv-submission.tar.gz containing ieee.tex and refs.bib.",
+	})
+	sess.LastBackend = "codex"
+	sess.ResumeHandle = "01a22b51-test"
+
+	wrapped := sess.buildPromptWithHistory("move it to main folder")
+	if !strings.Contains(wrapped, "<conversation_history>") || !strings.Contains(wrapped, "arxiv-submission.tar.gz") || !strings.Contains(wrapped, "move it to main folder") {
+		t.Fatalf("unexpected wrapped prompt:\n%s", wrapped)
+	}
+	sess.Reset()
+	if len(sess.Turns) != 0 || sess.ResumeHandle != "" || sess.LastBackend != "" {
+		t.Fatalf("Reset did not clear session state: %+v", sess)
 	}
 }

@@ -26,6 +26,8 @@ var slashCommands = []slashItem{
 	{Cmd: "/mode", Args: "code|ask|plan|debug", Desc: "switch agent mode", NeedsArgs: true},
 	{Cmd: "/backend", Args: "route|native|codex|claude|cursor", Desc: "switch backend", NeedsArgs: true},
 	{Cmd: "/budget", Args: "<usd>", Desc: "set hard USD spend cap", NeedsArgs: true},
+	{Cmd: "/new", Desc: "start a fresh conversation (clear context)"},
+	{Cmd: "/worktree", Args: "on|off", Desc: "toggle isolated git worktree per turn", NeedsArgs: true},
 	{Cmd: "/status", Desc: "list recent runs & costs"},
 	{Cmd: "/cost", Desc: "show per-model spend & prompt-cache savings"},
 	{Cmd: "/diff", Args: "<runA> <runB>", Desc: "compare two runs side-by-side", NeedsArgs: true},

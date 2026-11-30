@@ -237,13 +237,13 @@ func padRight(s string, n int) string {
 }
 
 // printFinalAnswer prints the assistant's final message from SQLite cleanly above the run stats.
-func printFinalAnswer(st *store.Store, runID string) {
+func extractFinalAnswer(st *store.Store, runID string) string {
 	if st == nil || runID == "" {
-		return
+		return ""
 	}
 	evs, err := st.ListEvents(context.Background(), runID, 0)
 	if err != nil {
-		return
+		return ""
 	}
 	var last string
 	for _, ev := range evs {
@@ -254,6 +254,11 @@ func printFinalAnswer(st *store.Store, runID string) {
 			}
 		}
 	}
+	return last
+}
+
+func printFinalAnswer(st *store.Store, runID string) {
+	last := extractFinalAnswer(st, runID)
 	if last == "" {
 		return
 	}

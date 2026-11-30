@@ -46,7 +46,9 @@ type Config struct {
 	Budget           cost.Budget
 	Images           []string
 	NoWorktree       bool
-	AlwaysTryLocal   bool // if true, even multi-file tasks try System 1 first
+	ResumeHandle     string // optional backend session handle to resume conversation natively
+	ResumeBackend    string // backend that owns ResumeHandle (e.g. "codex", "claude")
+	AlwaysTryLocal   bool   // if true, even multi-file tasks try System 1 first
 }
 
 // RouteResult records the full outcome across System 1 and (if triggered) System 2.
@@ -241,15 +243,26 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 		targetModel = cfg.CheapModel
 	}
 
+	resumeHandle := ""
+	if cfg.ResumeHandle != "" && (cfg.ResumeBackend == "" || cfg.ResumeBackend == targetBackend) {
+		resumeHandle = cfg.ResumeHandle
+		// When natively resuming an active thread (e.g. codex exec resume), send the direct
+		// follow-up prompt instead of wrapping it as a cold handoff.
+		if res.LocalRun == nil {
+			handoffPrompt = prompt
+		}
+	}
+
 	finalRun, err := eng.StartRun(ctx, daemon.StartRunRequest{
-		ParentRunID: parentID,
-		Backend:     targetBackend,
-		Model:       targetModel,
-		Prompt:      handoffPrompt,
-		Permissions: cfg.Permissions,
-		Budget:      remainingBudget,
-		Images:      cfg.Images,
-		NoWorktree:  noWorktree,
+		ParentRunID:  parentID,
+		Backend:      targetBackend,
+		Model:        targetModel,
+		Prompt:       handoffPrompt,
+		Permissions:  cfg.Permissions,
+		Budget:       remainingBudget,
+		Images:       cfg.Images,
+		NoWorktree:   noWorktree,
+		ResumeHandle: resumeHandle,
 	}, true)
 	if err != nil {
 		return res, err

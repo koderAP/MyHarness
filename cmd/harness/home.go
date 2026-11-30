@@ -33,11 +33,18 @@ func cmdHome(ws, dbPath, sockPath string) error {
 	mode := "code"
 	backend := "route" // "route" = 3-tier Sys1 -> cheap -> frontier; or "native"|"codex"|"claude"|"cursor"
 	maxUSD := 0.35
+	sess := &replSession{} // persists multi-turn context & defaults to live workspace (--no-worktree)
 	var history []string
 
 	for {
 		fmt.Println()
 		badge := fmt.Sprintf("%s · %s · cap $%.2f", backend, mode, maxUSD)
+		if len(sess.Turns) > 0 {
+			badge += fmt.Sprintf(" · %dt", len(sess.Turns))
+		}
+		if sess.UseWorktree {
+			badge += " · worktree"
+		}
 		rawLine, ok := readBoxedInput(ws, badge, history, c)
 		if !ok {
 			fmt.Println(paint(c, ansiDim, "Goodbye."))
@@ -99,6 +106,20 @@ func cmdHome(ws, dbPath, sockPath string) error {
 					}
 				}
 				fmt.Println("  usage: /budget 0.35")
+			case "/new", "/reset":
+				sess.Reset()
+				fmt.Printf("  %s started a fresh conversation (context cleared)\n", paint(c, ansiGreen, "✓"))
+			case "/worktree":
+				if len(rest) == 1 && (strings.EqualFold(rest[0], "on") || strings.EqualFold(rest[0], "off")) {
+					sess.UseWorktree = strings.EqualFold(rest[0], "on")
+					state := "off (editing workspace directly)"
+					if sess.UseWorktree {
+						state = "on (isolated git worktree per turn)"
+					}
+					fmt.Printf("  %s worktree mode %s\n", paint(c, ansiGreen, "✓"), state)
+				} else {
+					fmt.Println("  usage: /worktree on|off")
+				}
 			case "/status":
 				if err := cmdStatus(dbPath, sockPath, rest); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
@@ -130,17 +151,27 @@ func cmdHome(ws, dbPath, sockPath string) error {
 			continue
 		}
 
-		// Execute natural-language task prompt directly!
+		// Execute natural-language task prompt directly, preserving multi-turn session context!
+		prevRunID := latestRunID(dbPath)
 		var runErr error
 		if backend == "route" {
 			routeArgs := []string{
 				"--sys1-router", "--acon", "--repomap",
 				"--max-usd", fmt.Sprintf("%.2f", maxUSD),
 			}
+			if !sess.UseWorktree {
+				routeArgs = append(routeArgs, "--no-worktree")
+			}
 			if mode == "ask" || mode == "plan" {
 				routeArgs = append(routeArgs, "--sandbox", "read-only")
 			}
-			routeArgs = append(routeArgs, "--prompt", line)
+			promptToSend := line
+			if sess.ResumeHandle != "" && sess.LastBackend != "" {
+				routeArgs = append(routeArgs, "--resume-handle", sess.ResumeHandle, "--resume-backend", sess.LastBackend)
+			} else if len(sess.Turns) > 0 {
+				promptToSend = sess.buildPromptWithHistory(line)
+			}
+			routeArgs = append(routeArgs, "--prompt", promptToSend)
 			runErr = cmdRoute(ws, dbPath, routeArgs)
 		} else {
 			runArgs := []string{
@@ -148,15 +179,26 @@ func cmdHome(ws, dbPath, sockPath string) error {
 				"--mode", mode,
 				"--repomap",
 				"--max-usd", fmt.Sprintf("%.2f", maxUSD),
-				"--prompt", line,
+			}
+			if !sess.UseWorktree {
+				runArgs = append(runArgs, "--no-worktree")
 			}
 			if backend == "native" {
 				runArgs = append(runArgs, "--model", sys1.PresetModel)
 			}
+			promptToSend := line
+			if sess.ResumeHandle != "" && sess.LastBackend == backend {
+				runArgs = append(runArgs, "--resume-handle", sess.ResumeHandle)
+			} else if len(sess.Turns) > 0 {
+				promptToSend = sess.buildPromptWithHistory(line)
+			}
+			runArgs = append(runArgs, "--prompt", promptToSend)
 			runErr = cmdRun(ws, dbPath, sockPath, runArgs)
 		}
 		if runErr != nil {
 			fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), runErr)
+		} else {
+			sess.recordLatestTurn(dbPath, prevRunID, line)
 		}
 	}
 }
@@ -231,7 +273,7 @@ func printHomeCommands(c bool) {
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/mode code|ask|plan|debug"), paint(c, ansiDim, "switch agent mode"))
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/backend route|native|codex|claude"), paint(c, ansiDim, "switch backend"))
 	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/budget 0.35"), paint(c, ansiDim, "set hard USD spend cap"))
-	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/status  /cost  /diff <a> <b>  /repomap  /web  /undo <id>  /quit"), "")
+	fmt.Printf("    %s  %s\n", paint(c, ansiCyan, "/new  /worktree on|off  /status  /cost  /diff <a> <b>  /repomap  /web  /quit"), "")
 }
 
 func currentGitBranch(ws string) string {
@@ -307,4 +349,93 @@ func visibleLen(s string) int {
 		n++
 	}
 	return n
+}
+
+type replTurn struct {
+	User      string
+	Assistant string
+}
+
+type replSession struct {
+	Turns        []replTurn
+	LastBackend  string
+	ResumeHandle string
+	UseWorktree  bool // false by default in interactive REPL so edits land directly in workspace
+}
+
+func (s *replSession) Reset() {
+	s.Turns = nil
+	s.LastBackend = ""
+	s.ResumeHandle = ""
+}
+
+// buildPromptWithHistory prepends a compact rolling transcript of recent turns so
+// context survives even when switching backends or running stateless local models.
+func (s *replSession) buildPromptWithHistory(userPrompt string) string {
+	if len(s.Turns) == 0 {
+		return userPrompt
+	}
+	start := 0
+	if len(s.Turns) > 6 {
+		start = len(s.Turns) - 6
+	}
+	var sb strings.Builder
+	sb.WriteString("<conversation_history>\n")
+	for _, t := range s.Turns[start:] {
+		u := strings.TrimSpace(t.User)
+		if len(u) > 600 {
+			u = u[:600] + "..."
+		}
+		a := strings.TrimSpace(t.Assistant)
+		if len(a) > 1200 {
+			a = a[:1200] + "..."
+		}
+		sb.WriteString("User: ")
+		sb.WriteString(u)
+		sb.WriteString("\nAssistant: ")
+		sb.WriteString(a)
+		sb.WriteString("\n---\n")
+	}
+	sb.WriteString("</conversation_history>\n\nCurrent user request:\n")
+	sb.WriteString(userPrompt)
+	return sb.String()
+}
+
+func latestRunID(dbPath string) string {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return ""
+	}
+	defer st.Close()
+	runs, err := st.ListRuns(context.Background(), 1)
+	if err != nil || len(runs) == 0 {
+		return ""
+	}
+	return runs[0].RunID
+}
+
+func (s *replSession) recordLatestTurn(dbPath, prevRunID, userPrompt string) {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return
+	}
+	defer st.Close()
+
+	runs, err := st.ListRuns(context.Background(), 1)
+	if err != nil || len(runs) == 0 {
+		return
+	}
+	latest := runs[0]
+	if latest.RunID == prevRunID {
+		return
+	}
+	ans := extractFinalAnswer(st, latest.RunID)
+	s.Turns = append(s.Turns, replTurn{
+		User:      userPrompt,
+		Assistant: ans,
+	})
+	if latest.ResumeHandle != "" {
+		s.LastBackend = latest.Backend
+		s.ResumeHandle = latest.ResumeHandle
+	}
 }

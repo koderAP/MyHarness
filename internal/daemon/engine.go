@@ -77,6 +77,7 @@ type StartRunRequest struct {
 	Permissions      adapter.PermissionProfile `json:"permissions,omitempty"`
 	Budget           cost.Budget               `json:"budget"`
 	NoWorktree       bool                      `json:"no_worktree,omitempty"`
+	ResumeHandle     string                    `json:"resume_handle,omitempty"`
 	OutputSchemaPath string                    `json:"output_schema_path,omitempty"`
 	Images           []string                  `json:"images,omitempty"`
 	Env              map[string]string         `json:"env,omitempty"`
@@ -176,6 +177,7 @@ func (e *Engine) StartRun(ctx context.Context, req StartRunRequest, wait bool) (
 		Model:            req.Model,
 		Budget:           req.Budget,
 		Permissions:      perm,
+		ResumeHandle:     req.ResumeHandle,
 		OutputSchemaPath: req.OutputSchemaPath,
 		Images:           req.Images,
 		Env:              req.Env,
