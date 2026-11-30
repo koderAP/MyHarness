@@ -90,11 +90,14 @@ func firstLinePreview(s string, maxLen int) string {
 	return "(empty)"
 }
 
-// LoopDetector catches small local models getting stuck repeating the exact same tool call.
+// LoopDetector catches both identical repeated tool calls AND semantic doom loops
+// (the same error signature repeating across consecutive turns).
 type LoopDetector struct {
-	lastKey string
-	streak  int
-	limit   int
+	lastKey   string
+	streak    int
+	lastErr   string
+	errStreak int
+	limit     int
 }
 
 func NewLoopDetector(limit int) *LoopDetector {
@@ -114,4 +117,22 @@ func (d *LoopDetector) Observe(name, args string) bool {
 		d.streak = 1
 	}
 	return d.streak >= d.limit
+}
+
+// ObserveError tracks repeated identical failure signatures (semantic doom loop).
+// Returns true when the same error repeats `limit` consecutive times.
+func (d *LoopDetector) ObserveError(status, output string) bool {
+	if status != "failed" {
+		d.lastErr = ""
+		d.errStreak = 0
+		return false
+	}
+	sig := firstLinePreview(output, 100)
+	if sig == d.lastErr {
+		d.errStreak++
+	} else {
+		d.lastErr = sig
+		d.errStreak = 1
+	}
+	return d.errStreak >= d.limit
 }

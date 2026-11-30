@@ -27,6 +27,7 @@ import (
 	"github.com/myharness/harness/internal/router"
 	"github.com/myharness/harness/internal/store"
 	"github.com/myharness/harness/internal/web"
+	"github.com/myharness/harness/internal/worktree"
 )
 
 func main() {
@@ -79,6 +80,10 @@ func main() {
 		err = cmdCancel(sockPath, args)
 	case "reproject":
 		err = cmdReproject(dbPath, sockPath, args)
+	case "recover":
+		err = cmdRecover(dbPath)
+	case "undo":
+		err = cmdUndo(absWS, dbPath, args)
 	case "help", "-h", "--help":
 		usage()
 		return
@@ -98,10 +103,11 @@ func usage() {
 	fmt.Println(`harness - cost-aware coding-agent harness CLI
 
 Usage:
-  harness run        --prompt "..." [--backend codex|claude|cursor|native] [--model ...] [--base-url ...] [--repomap] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
+  harness run        --prompt "..." [--backend codex|claude|cursor|native] [--mode code|ask|plan|debug] [--model ...] [--base-url ...] [--repomap] [--max-usd 0.50] [--max-tokens 100000] [--timeout 10m] [--sandbox read-only|workspace-write] [--no-worktree] [--quiet]
   harness route      --prompt "..." [--local-model local/myharness-sys1] [--sys1-router] [--acon] [--repomap] [--cheap-model gpt-5-mini] [--escalate-backend codex] [--verify "go test ./..."] [--max-usd 0.35]
   harness bestof     --prompt "..." --candidates "native:local/myharness-sys1,codex:gpt-5.3-codex" [--verify "go test ./..."] [--max-usd 0.35]
   harness web        [--addr 127.0.0.1:7777] (read-only cost & event trace dashboard)
+  harness undo       <run_id> (restore run worktree to its latest checkpoint snapshot)
   harness resume     <run_id> [--prompt "..."] [--max-usd 0.50] [--quiet]
   harness status     [run_id]
   harness logs       <run_id> [--follow] [--verbose]
@@ -112,7 +118,8 @@ Usage:
   harness acp        [--backend native|codex] [--model local/myharness-sys1] [--max-usd 0.35] (ACP stdio agent for Zed/JetBrains)
   harness export-sft [--out path.jsonl] [--status completed] [--run <run_id>] [--mask]
   harness cancel     <run_id>
-  harness reproject  <run_id>`)
+  harness reproject  <run_id>
+  harness recover    (mark orphaned 'running' runs as interrupted)`)
 }
 
 func daemonAvailable(sockPath string) bool {
@@ -138,6 +145,7 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	prompt := fs.String("prompt", "", "task prompt")
 	backend := fs.String("backend", "codex", "agent backend (codex|claude|cursor|native)")
+	mode := fs.String("mode", "code", "agent mode: code | ask | plan | debug (Roo Code style)")
 	model := fs.String("model", "", "model override")
 	baseURL := fs.String("base-url", "", "OpenAI-compatible base URL for native backend (default http://127.0.0.1:11434/v1)")
 	maxUSD := fs.Float64("max-usd", 0, "hard USD spend cap (0 = unlimited)")
@@ -176,18 +184,35 @@ func cmdRun(ws, dbPath, sockPath string, args []string) error {
 		return fmt.Errorf("invalid --sandbox %q", *sandbox)
 	}
 
+	var sysAppend string
+	switch strings.ToLower(*mode) {
+	case "code", "":
+		// default coding mode
+	case "ask":
+		perm = adapter.PermReadOnly
+		sysAppend = "Mode: ASK (read-only). Answer concisely by inspecting files; do not modify any files."
+	case "plan":
+		perm = adapter.PermReadOnly
+		sysAppend = "Mode: PLAN (read-only). Produce a crisp step-by-step implementation plan with exact file paths; do not modify any files."
+	case "debug":
+		sysAppend = "Mode: DEBUG. Reproduce the failure with run() first, isolate the root cause, apply the minimal fix, and re-run tests to confirm."
+	default:
+		return fmt.Errorf("invalid --mode %q (want code|ask|plan|debug)", *mode)
+	}
+
 	var runEnv map[string]string
 	if *baseURL != "" {
 		runEnv = map[string]string{"HARNESS_LOCAL_BASE_URL": *baseURL}
 	}
 
 	req := daemon.StartRunRequest{
-		Backend:     *backend,
-		Model:       *model,
-		Prompt:      finalPrompt,
-		Permissions: perm,
-		NoWorktree:  *noWorktree,
-		Env:         runEnv,
+		Backend:      *backend,
+		Model:        *model,
+		Prompt:       finalPrompt,
+		SystemAppend: sysAppend,
+		Permissions:  perm,
+		NoWorktree:   *noWorktree,
+		Env:          runEnv,
 		Budget: cost.Budget{
 			MaxUSD:    *maxUSD,
 			MaxTokens: *maxTokens,
@@ -908,4 +933,52 @@ func cmdWeb(dbPath string, args []string) error {
 	srv := &web.Server{Store: st}
 	fmt.Printf("MyHarness dashboard listening on http://%s (db: %s)\n", *addr, dbPath)
 	return http.ListenAndServe(*addr, srv.Handler())
+}
+
+func cmdRecover(dbPath string) error {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ids, err := st.MarkOrphanedRunsInterrupted(context.Background())
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		fmt.Println("No orphaned running runs found.")
+		return nil
+	}
+	fmt.Printf("Marked %d orphaned run(s) as interrupted: %v\n", len(ids), ids)
+	return nil
+}
+
+func cmdUndo(ws, dbPath string, args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: harness undo <run_id>")
+	}
+	runID := args[0]
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	run, err := st.GetRun(context.Background(), runID)
+	if err != nil || run == nil {
+		return fmt.Errorf("run %q not found", runID)
+	}
+	cp, err := st.LatestCheckpoint(context.Background(), runID)
+	if err != nil || cp == nil || cp.GitSHA == "" {
+		return fmt.Errorf("run %q has no git checkpoint snapshot to restore", runID)
+	}
+	if _, err := os.Stat(run.Workdir); err != nil {
+		return fmt.Errorf("worktree %s no longer exists on disk (checkpoint SHA: %s)", run.Workdir, cp.GitSHA)
+	}
+	mgr := worktree.NewManager(ws)
+	if err := mgr.Restore(context.Background(), run.Workdir, cp.GitSHA); err != nil {
+		return err
+	}
+	fmt.Printf("Restored %s worktree (%s) to checkpoint %s (seq #%d)\n", runID, run.Workdir, cp.GitSHA[:8], cp.Seq)
+	return nil
 }

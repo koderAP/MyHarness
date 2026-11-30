@@ -374,6 +374,7 @@ func (t *ToolExecutor) execEdit(rel, oldText, newText string) ToolExecResult {
 	}
 
 	var updated string
+	fuzzyApplied := false
 	if oldText == "" {
 		updated = newText
 	} else {
@@ -383,13 +384,20 @@ func (t *ToolExecutor) execEdit(rel, oldText, newText string) ToolExecResult {
 		}
 		content := string(raw)
 		count := strings.Count(content, oldText)
-		if count == 0 {
-			return ToolExecResult{Output: fmt.Sprintf("error: old_text not found in %s — use view() to check exact lines", rel), Status: "failed"}
-		}
-		if count > 1 {
+		if count == 1 {
+			updated = strings.Replace(content, oldText, newText, 1)
+		} else if count > 1 {
 			return ToolExecResult{Output: fmt.Sprintf("error: old_text matched %d times in %s — include more surrounding context so it is unique", count, rel), Status: "failed"}
+		} else {
+			// Aider-style whitespace-tolerant unique fallback: recover when a small model
+			// only drifted on trailing spaces or indentation while keeping uniqueness strict.
+			if candidate, ok := fuzzyReplaceUnique(content, oldText, newText); ok {
+				updated = candidate
+				fuzzyApplied = true
+			} else {
+				return ToolExecResult{Output: fmt.Sprintf("error: old_text not found in %s — use view() to check exact lines", rel), Status: "failed"}
+			}
 		}
-		updated = strings.Replace(content, oldText, newText, 1)
 	}
 
 	// Syntax guardrail in the tool layer (reject syntax-breaking edits before writing to disk).
@@ -406,11 +414,84 @@ func (t *ToolExecutor) execEdit(rel, oldText, newText string) ToolExecResult {
 	if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
 		return ToolExecResult{Output: fmt.Sprintf("error: write %s: %v", rel, err), Status: "failed"}
 	}
+
+	msg := fmt.Sprintf("edited %s successfully", rel)
+	if fuzzyApplied {
+		msg += " (matched via whitespace-tolerant fallback)"
+	}
+	// OpenCode-style immediate compiler/type diagnostic feedback on .go edits (5s timeout).
+	if strings.HasSuffix(strings.ToLower(rel), ".go") {
+		if diag := quickGoPackageCheck(t.Workdir, rel); diag != "" {
+			msg += "\n[compiler diagnostics]\n" + diag
+		}
+	}
 	return ToolExecResult{
-		Output: fmt.Sprintf("edited %s successfully", rel),
+		Output: msg,
 		Status: "completed",
 		Files:  []string{rel},
 	}
+}
+
+// fuzzyReplaceUnique matches oldText against content after trimming per-line leading/trailing
+// whitespace, succeeding ONLY when there is a single unique match (Aider-style edit resilience).
+func fuzzyReplaceUnique(content, oldText, newText string) (string, bool) {
+	cLines := strings.Split(content, "\n")
+	oLines := strings.Split(strings.TrimSuffix(oldText, "\n"), "\n")
+	if len(oLines) == 0 || len(oLines) > len(cLines) {
+		return "", false
+	}
+	matchIdx := -1
+	matches := 0
+	for i := 0; i <= len(cLines)-len(oLines); i++ {
+		ok := true
+		for j := 0; j < len(oLines); j++ {
+			if strings.TrimSpace(cLines[i+j]) != strings.TrimSpace(oLines[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			matches++
+			matchIdx = i
+			if matches > 1 {
+				return "", false
+			}
+		}
+	}
+	if matches != 1 {
+		return "", false
+	}
+	nLines := strings.Split(strings.TrimSuffix(newText, "\n"), "\n")
+	out := make([]string, 0, len(cLines)-len(oLines)+len(nLines))
+	out = append(out, cLines[:matchIdx]...)
+	out = append(out, nLines...)
+	out = append(out, cLines[matchIdx+len(oLines):]...)
+	return strings.Join(out, "\n"), true
+}
+
+func quickGoPackageCheck(workdir, rel string) string {
+	// Only run if workspace has a go.mod so isolated temp-dir unit tests stay instant.
+	if _, err := os.Stat(filepath.Join(workdir, "go.mod")); err != nil {
+		return ""
+	}
+	pkgDir := "./" + filepath.ToSlash(filepath.Dir(rel))
+	if pkgDir == "./." {
+		pkgDir = "."
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := sandbox.Command(ctx, sandbox.ModeReadOnly, workdir, "go vet "+pkgDir)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		txt := strings.TrimSpace(out.String())
+		if len(txt) > 800 {
+			txt = txt[:797] + "..."
+		}
+		return txt
+	}
+	return ""
 }
 
 func checkSyntax(rel, content string) error {

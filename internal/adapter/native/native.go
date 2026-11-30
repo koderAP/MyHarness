@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,7 @@ type chatRequest struct {
 	Tools           []ToolSpec    `json:"tools,omitempty"`
 	Temperature     *float64      `json:"temperature,omitempty"`
 	MaxTokens       int           `json:"max_tokens,omitempty"`
+	PromptCacheKey  string        `json:"prompt_cache_key,omitempty"`
 	Think           *bool         `json:"think,omitempty"`
 	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
 }
@@ -179,6 +181,12 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 	if spec.SystemAppend != "" {
 		sysPrompt += "\n\n" + spec.SystemAppend
 	}
+	// Auto-load vendor-neutral AGENTS.md (up to 2 KB) into the static prefix once (never mid-run).
+	if !isSys1 {
+		if agentsDoc := loadAgentsMD(spec.Workdir); agentsDoc != "" {
+			sysPrompt += "\n\nProject Instructions (AGENTS.md):\n" + agentsDoc
+		}
+	}
 	// Disable verbose chain-of-thought by default on local Qwen3 models for fast System-1 tool calls.
 	var thinkFlag *bool
 	var reasoningEffort string
@@ -227,6 +235,7 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 			Tools:           tools,
 			Temperature:     tempPtr,
 			MaxTokens:       maxTokens,
+			PromptCacheKey:  spec.RunID,
 			Think:           thinkFlag,
 			ReasoningEffort: reasoningEffort,
 		})
@@ -374,11 +383,15 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 				consecutiveFails = 0
 			}
 
+			toolContent := res.Output
+			if detector.ObserveError(res.Status, res.Output) {
+				toolContent += "\n\n[DOOM LOOP INTERVENTION] The same failure repeated 3 times. Stop repeating this approach, inspect the root cause with view(), or call submit() explaining the blocker."
+			}
 			history = append(history, ChatMessage{
 				Role:       "tool",
 				ToolCallID: callID,
 				Name:       tc.Function.Name,
-				Content:    res.Output,
+				Content:    toolContent,
 			})
 		}
 	}
@@ -430,6 +443,21 @@ func (a *Adapter) callCompletion(ctx context.Context, baseURL, apiKey string, re
 		return nil, raw, fmt.Errorf("model error: %s", parsed.Error.Message)
 	}
 	return &parsed, raw, nil
+}
+
+func loadAgentsMD(workdir string) string {
+	if workdir == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(workdir, "AGENTS.md"))
+	if err != nil {
+		return ""
+	}
+	s := strings.TrimSpace(string(data))
+	if len(s) > 2048 {
+		s = s[:2045] + "..."
+	}
+	return s
 }
 
 func isLocalModel(model string) bool {

@@ -360,3 +360,35 @@ func TestSearchLiteralFallbackAndViewEOF(t *testing.T) {
 		t.Fatalf("expected EOF marker in view output, got:\n%s", vres.Output)
 	}
 }
+
+func TestFuzzyEditAndSemanticDoomLoop(t *testing.T) {
+	ws := t.TempDir()
+	src := "package demo\n\nfunc Greet() string {\n\treturn \"hi\"\n}\n"
+	p := filepath.Join(ws, "greet.go")
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := &ToolExecutor{Workdir: ws, Permissions: adapter.PermEditWorkspace}
+
+	// Indentation differs (spaces instead of tab) — Aider-style whitespace-tolerant unique fallback should succeed!
+	res := exec.execEdit("greet.go", "  return \"hi\"", "\treturn \"hello\"")
+	if res.Status != "completed" || !strings.Contains(res.Output, "whitespace-tolerant fallback") {
+		t.Fatalf("expected fuzzy edit success, got %+v", res)
+	}
+	got, _ := os.ReadFile(p)
+	if !strings.Contains(string(got), `return "hello"`) {
+		t.Fatalf("file not updated: %s", string(got))
+	}
+
+	// Semantic doom-loop detector catches 3x same error signature across different calls.
+	det := NewLoopDetector(3)
+	if det.ObserveError("failed", "undefined: Foo") {
+		t.Fatalf("unexpected trigger at 1")
+	}
+	if det.ObserveError("failed", "undefined: Foo") {
+		t.Fatalf("unexpected trigger at 2")
+	}
+	if !det.ObserveError("failed", "undefined: Foo") {
+		t.Fatalf("expected semantic doom loop trigger at 3")
+	}
+}
