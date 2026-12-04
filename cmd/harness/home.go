@@ -110,6 +110,14 @@ func cmdHome(ws, dbPath, sockPath string) error {
 			case "/new", "/reset":
 				sess.Reset()
 				fmt.Printf("  %s started a fresh conversation (context cleared)\n", paint(c, ansiGreen, "✓"))
+			case "/compact":
+				if len(sess.Turns) == 0 {
+					fmt.Println("  nothing to compact yet (0 turns in session)")
+				} else {
+					prevN := len(sess.Turns)
+					sess.Compact()
+					fmt.Printf("  %s compacted %d turns into 1 clean checkpoint (fresh low-token context)\n", paint(c, ansiGreen, "✓"), prevN)
+				}
 			case "/resume":
 				if len(rest) == 0 {
 					printResumableSessions(dbPath, c)
@@ -144,7 +152,7 @@ func cmdHome(ws, dbPath, sockPath string) error {
 			case "/swarm":
 				if len(rest) == 0 {
 					fmt.Println("  usage: /swarm <goal>  (e.g. /swarm Harden error handling in internal/store)")
-				} else if err := cmdSwarm(ws, dbPath, append([]string{"--max-usd", fmt.Sprintf("%.2f", maxUSD*3), "--goal", strings.Join(rest, " ")})); err != nil {
+				} else if err := cmdSwarm(ws, dbPath, []string{"--max-usd", fmt.Sprintf("%.2f", maxUSD*3), "--goal", strings.Join(rest, " ")}); err != nil {
 					fmt.Printf("  %s %v\n", paint(c, ansiRed, "✗"), err)
 				}
 			case "/cache":
@@ -430,6 +438,33 @@ func (s *replSession) Reset() {
 	s.Turns = nil
 	s.LastBackend = ""
 	s.ResumeHandle = ""
+}
+
+// Compact collapses prior turns into a single concise checkpoint turn and resets ResumeHandle
+// so the next turn starts a fresh, low-token thread with key context preserved.
+func (s *replSession) Compact() {
+	if len(s.Turns) == 0 {
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString("Compacted session checkpoint:\n")
+	for i, t := range s.Turns {
+		u := strings.TrimSpace(t.User)
+		if len(u) > 180 {
+			u = u[:180] + "..."
+		}
+		a := strings.TrimSpace(t.Assistant)
+		if len(a) > 260 {
+			a = a[:260] + "..."
+		}
+		fmt.Fprintf(&sb, "%d. User: %s\n   Outcome: %s\n", i+1, u, a)
+	}
+	s.Turns = []replTurn{{
+		User:      "(session compacted)",
+		Assistant: strings.TrimSpace(sb.String()),
+	}}
+	s.ResumeHandle = ""
+	s.LastBackend = ""
 }
 
 // buildPromptWithHistory prepends a compact rolling transcript of recent turns so

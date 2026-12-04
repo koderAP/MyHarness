@@ -14,6 +14,7 @@ import (
 	"github.com/myharness/harness/internal/adapter"
 	"github.com/myharness/harness/internal/cost"
 	"github.com/myharness/harness/internal/daemon"
+	"github.com/myharness/harness/internal/pipeline"
 	"github.com/myharness/harness/internal/store"
 	"github.com/myharness/harness/internal/sys1"
 )
@@ -215,18 +216,34 @@ func Run(ctx context.Context, eng *daemon.Engine, prompt string, cfg Config) (*R
 			res.TotalCostUSD += localRun.CostUSD
 
 			if localRun.Status == "completed" {
-				if cfg.VerifyCmd == "" {
+				if cfg.VerifyCmd != "" {
+					verifyOut, verifyErr := runVerify(ctx, localRun.Workdir, cfg.VerifyCmd)
+					if verifyErr == nil {
+						res.FinalRun = localRun
+						return res, nil
+					}
+					res.Escalated = true
+					rawFailureDetail = verifyOut
+					res.EscalateWhy = fmt.Sprintf("local verification failed (%s): %s", cfg.VerifyCmd, trimStr(verifyOut, 400))
+				} else if !res.ReadOnly && effectivePerm != adapter.PermReadOnly {
+					// Auto-verify edits against declarative harness.pipeline.yaml if present (OpenAI Harness Eng. pattern).
+					if pl, _, perr := pipeline.Discover(localRun.Workdir); perr == nil && pl != nil {
+						if pres, rerr := pipeline.Run(ctx, localRun.Workdir, pl); rerr == nil && pres != nil && !pres.Passed {
+							res.Escalated = true
+							rawFailureDetail = pres.FailureSummary()
+							res.EscalateWhy = fmt.Sprintf("pipeline %q failed: %s", pl.Name, trimStr(rawFailureDetail, 360))
+						} else {
+							res.FinalRun = localRun
+							return res, nil
+						}
+					} else {
+						res.FinalRun = localRun
+						return res, nil
+					}
+				} else {
 					res.FinalRun = localRun
 					return res, nil
 				}
-				verifyOut, verifyErr := runVerify(ctx, localRun.Workdir, cfg.VerifyCmd)
-				if verifyErr == nil {
-					res.FinalRun = localRun
-					return res, nil
-				}
-				res.Escalated = true
-				rawFailureDetail = verifyOut
-				res.EscalateWhy = fmt.Sprintf("local verification failed (%s): %s", cfg.VerifyCmd, trimStr(verifyOut, 400))
 			} else {
 				res.Escalated = true
 				rawFailureDetail = localRun.ErrorMsg

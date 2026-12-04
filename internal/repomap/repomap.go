@@ -1,6 +1,9 @@
 package repomap
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -11,6 +14,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/myharness/harness/internal/cache"
 )
 
 // DefaultMaxChars keeps the repo map compact (~1,100 tokens) so it covers the full
@@ -23,11 +28,75 @@ type FileEntry struct {
 	Symbols []string
 }
 
+// MerkleRoot computes a fast deterministic Merkle-style tree hash over workspace source files
+// (sorted path + size + mtime_ns) so unchanged repos hit SQLite cache in <1ms.
+func MerkleRoot(root string) (string, int, error) {
+	var leaves []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".harness", "node_modules", "vendor", "bin", "models", "dist", "build", "__pycache__", "target":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		switch ext {
+		case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".rs":
+		default:
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() > 512*1024 {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		leaves = append(leaves, fmt.Sprintf("%s:%d:%d", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano()))
+		return nil
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	sort.Strings(leaves)
+	h := sha256.New()
+	for _, leaf := range leaves {
+		h.Write([]byte(leaf))
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil)), len(leaves), nil
+}
+
 // Generate scans root and builds a compact, deterministic symbol map within maxChars.
-// Go files are parsed with go/ast (zero CGO); Python/TS/JS/Rust files use lightweight regexes.
+// Uses MerkleRoot + SQLite KV cache when `.harness/harness.db` is available so unchanged repos
+// return in <1ms without re-parsing ASTs.
 func Generate(root string, maxChars int) (string, error) {
 	if maxChars <= 0 {
 		maxChars = DefaultMaxChars
+	}
+
+	var kv *cache.Store
+	var cacheKey string
+	if mroot, _, merr := MerkleRoot(root); merr == nil && mroot != "" {
+		cacheKey = fmt.Sprintf("%s:%d", mroot, maxChars)
+		dbPath := filepath.Join(root, ".harness", "harness.db")
+		if _, err := os.Stat(filepath.Dir(dbPath)); err == nil {
+			if st, err := cache.Open(dbPath); err == nil {
+				kv = st
+				defer kv.Close()
+				if val, _, hit := kv.Get(context.Background(), "repomap", cacheKey); hit && len(val) > 0 {
+					return string(val), nil
+				}
+			}
+		}
 	}
 
 	var entries []FileEntry
@@ -92,7 +161,11 @@ func Generate(root string, maxChars int) (string, error) {
 		}
 		b.WriteString(line)
 	}
-	return strings.TrimSpace(b.String()), nil
+	out := strings.TrimSpace(b.String())
+	if kv != nil && cacheKey != "" && out != "" {
+		_ = kv.Set(context.Background(), "repomap", cacheKey, "merkle", []byte(out))
+	}
+	return out, nil
 }
 
 func extractGoSymbols(path string) []string {

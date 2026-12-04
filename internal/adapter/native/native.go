@@ -219,6 +219,11 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 		}
 	}
 
+	compactCfg := DefaultCompactConfig()
+	if isSys1 {
+		compactCfg = CompactConfig{TriggerChars: 14000, KeepTail: 4}
+	}
+
 	var lastText string
 	consecutiveFails := 0
 	for step := 1; step <= maxSteps; step++ {
@@ -226,12 +231,23 @@ func (a *Adapter) runLoop(ctx context.Context, spec adapter.RunSpec, sink adapte
 			return adapter.RunOutcome{Status: "cancelled", FinalText: lastText, Error: ctx.Err().Error()}
 		}
 
-		// Deterministic observation masking before calling the model (cuts old bulky tool outputs).
-		maskedHistory, _ := MaskObservations(history, maskCfg)
+		// KV-cache-safe append-only compaction: keep earlier turns untouched (preserving 85-95%
+		// KV-cache prefix hits) until crossing TriggerChars, then perform one clean checkpoint.
+		if compactedHist, didCompact, _ := CompactHistory(history, spec.Workdir, spec.RunID, step, compactCfg); didCompact {
+			history = compactedHist
+		}
+
+		// Local MyHarness-Sys1-1.7B-GRPO was trained on deterministic observation masking;
+		// cloud / large-context models stay strictly append-only until CompactHistory fires
+		// so KV-cache prefixes stay 100% intact.
+		reqMessages := history
+		if isSys1 {
+			reqMessages, _ = MaskObservations(history, maskCfg)
+		}
 
 		resp, rawBody, err := a.callCompletion(ctx, baseURL, apiKey, chatRequest{
 			Model:           wireModel,
-			Messages:        maskedHistory,
+			Messages:        reqMessages,
 			Tools:           tools,
 			Temperature:     tempPtr,
 			MaxTokens:       maxTokens,

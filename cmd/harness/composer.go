@@ -27,6 +27,7 @@ var slashCommands = []slashItem{
 	{Cmd: "/backend", Args: "route|native|codex|claude|cursor", Desc: "switch backend", NeedsArgs: true},
 	{Cmd: "/budget", Args: "<usd>", Desc: "set hard USD spend cap", NeedsArgs: true},
 	{Cmd: "/new", Desc: "start a fresh conversation (clear context)"},
+	{Cmd: "/compact", Desc: "compact multi-turn session into a crisp checkpoint"},
 	{Cmd: "/resume", Args: "[last|run_id|uuid]", Desc: "list or resume a previous session in this repo", NeedsArgs: true},
 	{Cmd: "/worktree", Args: "on|off", Desc: "toggle isolated git worktree per turn", NeedsArgs: true},
 	{Cmd: "/status", Desc: "list recent runs & costs"},
